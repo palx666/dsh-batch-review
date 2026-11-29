@@ -73,7 +73,7 @@ description: Use whenever the user owes a decision — anything where they must 
 - `persist`（可选）：把结果另存为 UTF-8 JSON，会话结束后仍可查；返回里 `persisted` 是实际写入的绝对路径，写失败时 `persist_error` 有原因（不影响批阅结果本身）；
 - 工具会挂起等用户点，**不要重复调用**，一次传完所有条目；
 - 返回 `pending: true`：面板还开着，只是这次调用等到的**分片**用完了（约 90 秒）。这不是失败，也不是通过；已经输入的内容不会丢。**必须**再调用一次 `batch_review({ "review_id": "<返回值里的 review_id>" })`（不要重复传 items），直到 `pending` 为 `false`；
-- 在 `run_code` 里调用时，把程序的 `timeoutMs` 设为 **≥ 900000**，或让每个程序只调一次 `batch_review`；2 分钟的默认预算会把这次等待提前结束（review 不丢，但要靠续等取回）；
+- 在 `run_code` 里调用时，把程序的 `timeoutMs` 设为 **≥ 900000**，或让每个程序只调一次 `batch_review`；2 分钟的默认预算会把这次等待提前结束（review 不丢，但要靠续等取回）。预算放不宽时（比如平台固定 2 分钟）传 `wait_ms`（如 60000），让本次调用在预算内返回 `pending`，再用 `review_id` 续等——不要把整个等待硬塞进 2 分钟；
 - 返回 `items[].filled`：`false` = 用户没表态，**必须追问，不能当通过**；
 - 返回 `cancelled: true`：会话中断/取消，**没有任何结论**，必须重新发起。
 
@@ -93,6 +93,7 @@ description: Use whenever the user owes a decision — anything where they must 
 3. **未表态 ≠ 通过**：没点过的一律视为未知，必须追问。
 4. **不替用户表态**：用户没回应就不要往下推进，也不要用［应该没问题］代替确认。
 5. **顺序清单有依赖**：从中间开始时提醒；跳过的步骤要在回执里注明。
+6. **先写正文，再弹面板**：调用或续等 `batch_review` 前，同一轮先输出正文——说明在批阅什么、为什么、重点看哪几条。界面只显示面板，没有正文时这一轮是空白的。
 
 ## 回退：HTML 批阅页
 

@@ -93,6 +93,30 @@ test('a second concurrent review is refused', () => {
   p.cancel({});
 });
 
+test('a resent review reuses the live one instead of BUSY', () => {
+  const p = panel();
+  const items = [{ id: 1, question: 'Q' }];
+  const first = p.begin({ title: 'T', items });
+  first.promise.catch(() => {});
+
+  const again = p.begin({ title: 'T', items });
+
+  assert.equal(again.id, first.id, 'the same review is handed back');
+  assert.equal(p.state().pending.id, first.id);
+  p.cancel({});
+});
+
+test('a genuinely different review is still refused with BUSY', () => {
+  const p = panel();
+  const first = p.begin({ title: 'T', items: [{ id: 1, question: 'Q' }] });
+  first.promise.catch(() => {});
+  assert.throws(
+    () => p.begin({ title: 'T', items: [{ id: 2, question: 'R' }] }),
+    (error) => error.code === 'BUSY',
+  );
+  p.cancel({});
+});
+
 test('a pending review is shown only to the session that asked for it', () => {
   const p = panel();
   const { id, promise } = p.begin({ title: 'T', items: [], sessionId: 'sess-a' });

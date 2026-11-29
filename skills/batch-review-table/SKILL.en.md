@@ -127,7 +127,9 @@ Pass every item in one call:
   review_id>" })` again (without items) until `pending` is `false`;
 - inside `run_code`, set the program `timeoutMs` to **>= 900000**, or make one
   `batch_review` call per program; the default 2-minute budget ends the wait early
-  (the review survives and a resumed call collects it);
+  (the review survives and a resumed call collects it). When the budget cannot be
+  raised, pass `wait_ms` (e.g. 60000) so the call returns `pending` inside it and
+  resume with `review_id` — do not squeeze the whole wait into 2 minutes;
 - returned `items[].filled`: `false` = the user took no position, **ask again; it
   is never a pass**;
 - returned `cancelled: true`: the session was interrupted/cancelled, **there are
@@ -153,6 +155,9 @@ Pass every item in one call:
    not substitute "it should be fine" for a confirmation.
 5. **Ordered checklists have dependencies**: when starting in the middle, say so;
    note skipped steps in the receipt.
+6. **Write the prose first, then the panel**: before calling or resuming
+   `batch_review`, say in the same turn what you are asking and why; the surface
+   shows only the panel, so a call with no prose leaves the turn blank.
 
 ## Fallback: the HTML review page
 

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { apply } from '../index.js';
-import { makeBatchReviewTool } from '../lib/tool.js';
+import { liveWaitMs, makeBatchReviewTool } from '../lib/tool.js';
 import { BatchReviewPanel } from '../lib/panel.js';
 import { skillProvider, SKILL_NAME } from '../lib/skill.js';
 
@@ -528,6 +528,89 @@ test('a BUSY panel fallback is reported as degraded', async () => {
   assert.equal(result.surface, 'cards');
   assert.equal(result.degraded, true);
   assert.equal(result.surface_reason, 'panel-busy');
+});
+
+test('a live review gets more total wait as the list grows', async () => {
+  const seen = [];
+  const panel = {
+    available: () => true,
+    timeoutMs: 900000,
+    begin: (request) => {
+      seen.push(request.timeoutMs);
+      return {
+        id: 'r' + seen.length,
+        promise: new Promise(() => {}),
+        review: { id: 'r' + seen.length, title: 'T', items: request.items },
+      };
+    },
+  };
+  const ctx = makeCtx(async () => ({ answers: [] }));
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+
+  await tool.execute({ items: [{ id: 1 }, { id: 2 }], wait_ms: 100 }, exec);
+  await tool.execute({
+    items: Array.from({ length: 100 }, (_, i) => ({ id: i + 1 })),
+    wait_ms: 100,
+  }, exec);
+
+  // base 15 min + 6 s/item, capped at 45 min: 2 items -> 15m12s, 100 -> 25 min.
+  assert.equal(seen[0], 900000 + 2 * 6000);
+  assert.equal(seen[1], 900000 + 100 * 6000);
+});
+
+test('the 45-minute cap bounds growth but never overrides a larger configured base', () => {
+  // Growth stops at 45 min...
+  assert.equal(liveWaitMs({ timeoutMs: 900000 }, 1000), 45 * 60 * 1000);
+  // ...but a base the owner configured larger is respected as-is.
+  assert.equal(liveWaitMs({ timeoutMs: 60 * 60 * 1000 }, 100), 60 * 60 * 1000);
+  assert.equal(liveWaitMs({}, 10), 900000 + 10 * 6000);
+});
+
+test('resending the same items while the panel waits reuses the review instead of degrading', async () => {
+  const p = new BatchReviewPanel({ timeoutMs: 5000, unrefTimer: false });
+  p.touch();
+  const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));
+  const tool = makeBatchReviewTool(ctx, { panel: p, panelThreshold: 1 });
+  const items = [{ id: 1, type: 'confirm' }];
+
+  const first = await tool.execute({ items, wait_ms: 300 }, exec);
+  assert.equal(first.pending, true);
+  assert.equal(first.surface, 'panel');
+
+  // The caller ignored pending and resent the same items: that must resume the
+  // live review, not flip onto the native card.
+  const second = await tool.execute({ items, wait_ms: 300 }, exec);
+
+  assert.equal(second.surface, 'panel');
+  assert.equal(second.surface_reason, null);
+  assert.equal(second.pending, true);
+  assert.equal(second.review_id, first.review_id);
+  p.cancel({});
+});
+
+test('a BUSY fallback says it on the first card question, not only in the report', async () => {
+  const panel = {
+    available: () => true,
+    begin: () => {
+      throw Object.assign(new Error('busy'), { code: 'BUSY' });
+    },
+  };
+  let asked = null;
+  const ctx = makeCtx(async (request) => {
+    asked = request.questions;
+    return { answers: [{ id: '1', selected: ['通过'] }] };
+  });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 2 });
+
+  const result = await tool.execute({ items: [{ id: 1 }, { id: 2 }] }, exec);
+
+  assert.equal(result.surface, 'cards');
+  assert.equal(result.surface_reason, 'panel-busy');
+  assert.equal(asked.length, 2);
+  // The person clicking saw the surface flip mid-fill: the first question has to
+  // carry the explanation and the order of work, not just the agent's report.
+  assert.match(asked[0].question, /面板正被另一个批阅占用/);
+  assert.doesNotMatch(asked[1].question, /面板正被另一个批阅占用/);
 });
 
 test('a relative persist path resolves against the agent workspace', async () => {
