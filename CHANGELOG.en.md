@@ -1,15 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.1.1 — 2026-11-29
+
+### Fixed
+
+- Fixed a loop-waiting problem where the agent could, in some cases, end the panel before the total limit and wrongly resend the review.
 
 ### Changed
 
-- Write the prose before calling `batch_review`: the system prompt, the tool description and the skill's hard rules now say so, so a review no longer arrives as a bare panel on a blank turn.
-- Short-budget fallback: when the surrounding budget cannot be raised (a fixed 2-minute step), pass `wait_ms` to collect a slice and resume with `review_id` instead of waiting it out.
-- When another review holds the panel, the first native card question now says so ("finish that one first"), instead of only the returned report mentioning it.
-- Total wait now grows with the list: the configured base (15 min by default) plus 6 s per item, capped at 45 min unless the owner configured more; the 90 s per-call slice is unchanged.
-- Resending the same review no longer counts as BUSY: `begin()` recognises the same title + items + session and reuses the live review instead of flipping to the native card; a genuinely different review still degrades as before.
-- The resume protocol is spelled out in the skill, the tool description and the pending report: on `pending: true` keep the `review_id` and resume with that same id, and say plainly that resending the same items is not a resume (same-review reuse stays a safety net).
+- Strengthened the "write the prose before calling `batch_review`" rule: it now lives in the system prompt, the tool description and the skill's hard rules.
+- Total wait now grows with the item count on top of the default.
 
 ## 1.1.0 — 2026-11-14
 
