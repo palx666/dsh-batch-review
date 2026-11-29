@@ -9,6 +9,7 @@
 - When another review holds the panel, the first native card question now says so ("finish that one first"), instead of only the returned report mentioning it.
 - Total wait now grows with the list: the configured base (15 min by default) plus 6 s per item, capped at 45 min unless the owner configured more; the 90 s per-call slice is unchanged.
 - Resending the same review no longer counts as BUSY: `begin()` recognises the same title + items + session and reuses the live review instead of flipping to the native card; a genuinely different review still degrades as before.
+- The resume protocol is spelled out in the skill, the tool description and the pending report: on `pending: true` keep the `review_id` and resume with that same id, and say plainly that resending the same items is not a resume (same-review reuse stays a safety net).
 
 ## 1.1.0 — 2026-11-14
 

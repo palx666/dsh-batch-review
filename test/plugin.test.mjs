@@ -650,6 +650,8 @@ test('a live panel returns pending with a review_id when the slice expires', asy
   assert.equal(first.surface, 'panel');
   assert.ok(first.review_id, 'a pending call hands back the resumable id');
   assert.match(first.report_text, /review_id/);
+  assert.match(first.report_text, /先记住这个 review_id/, 'the report tells the caller to keep the id');
+  assert.match(first.report_text, /不要重新发这批条目/, 'and that resending is not a resume');
   assert.equal(first.summary.total, 1);
 
   // The review is still on the panel. Submit it, then resume: the verdicts

@@ -123,8 +123,12 @@ Pass every item in one call:
   in one call;
 - returned `pending: true`: the panel is still open; only this call's **wait
   slice** expired (~90 s). It is neither a failure nor a pass, and nothing the
-  user typed is lost. You **must** call `batch_review({ "review_id": "<the returned
-  review_id>" })` again (without items) until `pending` is `false`;
+  user typed is lost. You **must** keep the `review_id` where the next call can
+  reach it (a program variable, the next call's arguments, a file), then resume
+  with it — `batch_review({ "review_id": "<the kept review_id>" })` (no items) —
+  until `pending` is `false`. **Never resend the same items**: a resend is not a
+  resume. The panel does reuse the live review when the same title + items come
+  back, but that is a safety net, not the protocol;
 - inside `run_code`, set the program `timeoutMs` to **>= 900000**, or make one
   `batch_review` call per program; the default 2-minute budget ends the wait early
   (the review survives and a resumed call collects it). When the budget cannot be
@@ -158,6 +162,8 @@ Pass every item in one call:
 6. **Write the prose first, then the panel**: before calling or resuming
    `batch_review`, say in the same turn what you are asking and why; the surface
    shows only the panel, so a call with no prose leaves the turn blank.
+7. **Resume on `pending`**: keep the `review_id` and resume with that same id;
+   never resend the same items — a resend is not a resume.
 
 ## Fallback: the HTML review page
 
