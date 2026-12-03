@@ -19,11 +19,12 @@
         # height. Hard floor 50: below that the virtual path is a test rig, not
         # a setting, and small batches fit one screen anyway. Hard ceiling 2000.
         virtualThreshold: 500
-        # Total budget for one review to stay on the panel (never an implicit
-        # pass). One tool call only waits a ~90 s slice and returns
-        # {pending:true, review_id}; the caller resumes with the same id, so a
-        # short host execution budget cannot end the review. 15 minutes is the
-        # owner's chosen ceiling.
+        # Base budget for one review to stay on the panel (never an implicit
+        # pass). The effective ceiling is this base plus 6 s per item, capped at
+        # 45 minutes; a larger base here is respected as-is. One tool call only
+        # waits a ~90 s slice and returns {pending:true, review_id}; the caller
+        # resumes with the same id, so a short host execution budget cannot end
+        # the review. 15 minutes is the owner's chosen base.
         panelTimeoutMs: 900000
         # Largest panel request body accepted, in bytes. Hard ceiling 128 MB.
         maxBodyBytes: 67108864

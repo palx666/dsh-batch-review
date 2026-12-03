@@ -7,11 +7,14 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # The plugin is a Windows-first product (the panel is used from the desktop
+    # app), so the suite runs on both the Linux runner and the Windows runner.
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         node: [20, 22, 24]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,12 +31,19 @@ jobs:
           # changes shape must fail the job instead of passing on a green pipeline.
           # The count is pinned to the actual suite size (raise it when tests are
           # added) so deleting or skipping a test file turns CI red instead of
-          # passing on a green pipeline.
+          # passing on a green pipeline. The expected number differs by Node
+          # version because Node 22 TAP reports the top-level file as one extra
+          # subtest; Node 20 is untested here, so it only gets the floor.
           pass=$(grep -E '^# pass [0-9]+$' /tmp/node-test.tap | awk '{print $3}')
           tests=$(grep -E '^# tests [0-9]+$' /tmp/node-test.tap | awk '{print $3}')
           [ -n "$pass" ] || { echo "::error::node --test printed no pass summary"; exit 1; }
           [ "$pass" = "$tests" ] || { echo "::error::pass ($pass) != tests ($tests)"; exit 1; }
-          [ "$pass" -ge 102 ] || { echo "::error::only $pass tests ran; expected at least 102"; exit 1; }
+          case '${{ matrix.node }}' in
+            24) expected=148 ;;
+            22) expected=149 ;;
+            *)  expected=145 ;;
+          esac
+          [ "$pass" -ge "$expected" ] || { echo "::error::only $pass tests ran; expected at least $expected"; exit 1; }
           grep -Eq '^# fail 0$' /tmp/node-test.tap \
             || { echo "::error::node --test reported a non-zero fail count"; exit 1; }
           grep -Eq '^# cancelled 0$' /tmp/node-test.tap \
@@ -112,3 +122,8 @@ jobs:
           echo "OK: $got script tag close(s), reviewer payload stayed escaped"
       - name: Compiled collector exists
         run: python -m py_compile skills/batch-review-table/scripts/collect_server.py
+      - name: Collector behavior tests
+        # Token gate, structure validation, rebuild-not-trust, socket timeout and
+        # CSV formula neutralisation. Standard library only plus optional
+        # openpyxl, so no install step is needed.
+        run: python -m unittest discover -s skills/batch-review-table/scripts -p 'test_review_collect.py' -v

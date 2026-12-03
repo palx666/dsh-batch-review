@@ -222,11 +222,12 @@
 
 /* ============================================================
    批阅表格运行时代码（模板，勿直接手改 DATA）
-   DATA 与 FILE_PATH 由 scripts/build_review.py 注入。
+   DATA、FILE_PATH、REVIEW_TOKEN 由 scripts/build_review.py 注入。
    item.type: confirm | choice | bool | scale | text
    ============================================================ */
 const DATA = /*__REVIEW_DATA__*/;
 const FILE_PATH = /*__REVIEW_PATH__*/;
+const REVIEW_TOKEN = /*__REVIEW_TOKEN__*/;
 
 const STORE_KEY = "batch-review:" + DATA.id;
 const SUBMIT_PORTS = [8777, 8778, 8779, 8780];
@@ -425,10 +426,14 @@ function controlHTML(it, s){
     }).join("") + '</div>';
   }
   if(it.type === "bool"){
-    return '<label class="opt' + (s.v === true ? " on" : "") + '" style="margin-top:12px">' +
-      '<input type="checkbox" data-bool="' + esc(String(it.id)) + '"' + (s.v === true ? " checked" : "") + '>' +
-      '<span class="txt">' + esc(it.boolLabel || "是") + '</span>' +
-    '</label>';
+    const bv = s.v;
+    return '<div style="margin-top:12px">' +
+      '<div class="txt" style="font-size:13px;line-height:1.45;margin-bottom:6px">' + esc(it.boolLabel || "是") + '</div>' +
+      '<div class="verdicts">' +
+        '<button class="v ' + (bv === true ? "on-pass" : "") + '" data-bool="1" type="button">是</button>' +
+        '<button class="v ' + (bv === false ? "on-fail" : "") + '" data-bool="0" type="button">否</button>' +
+      '</div>' +
+    '</div>';
   }
   if(it.type === "scale"){
     const min = it.min || 1, max = it.max || 5;
@@ -788,10 +793,15 @@ async function submitReport(){
     try{
       const r = await fetch(submitUrl(order[i], "/submit"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Review-Token": REVIEW_TOKEN },
         body: JSON.stringify(payload)
       });
-      if(!r.ok){ httpErr = "HTTP " + r.status; continue; }
+      if(!r.ok){
+        httpErr = (r.status === 403)
+          ? "HTTP 403（令牌不匹配：页面与回传服务的令牌不同，或页面是旧版生成的）"
+          : "HTTP " + r.status;
+        continue;
+      }
       let receipt = null;
       try{ receipt = await r.json(); }catch(e){}
       const n = (receipt && typeof receipt.received === "number") ? receipt.received : null;
@@ -832,6 +842,14 @@ $("list").addEventListener("click", function(e){
   if(un){ setVerdict(Number(un.dataset.unblock), "unblock"); return; }
   const v = t.closest("[data-v]");
   if(v){ setVerdict(Number(v.closest(".item").dataset.id), v.dataset.v); return; }
+  const bv = t.closest("[data-bool]");
+  if(bv){
+    const id = Number(bv.closest(".item").dataset.id);
+    const next = bv.dataset.bool === "1";
+    state.items[id].v = (state.items[id].v === next) ? null : next;
+    render();
+    return;
+  }
   const sc = t.closest("[data-scale]");
   if(sc){
     const id = Number(sc.closest(".item").dataset.id);
@@ -853,7 +871,6 @@ $("list").addEventListener("change", function(e){
   if(!art) return;
   const id = Number(art.dataset.id);
   if(el.type === "radio"){ state.items[id].v = el.value; }
-  else if(el.type === "checkbox"){ state.items[id].v = el.checked; }
   else return;
   render();
 });
@@ -883,14 +900,16 @@ $("btnAllPass").addEventListener("click", function(){
   if(!openItems.length){ toast("没有需要处理的条目了"); return; }
   const msg = (state.mode === "sequential")
     ? "把剩余 " + openItems.length + " 条标记为“通过（未实测）”？"
-    : "把全部 " + openItems.length + " 条标记为“通过”？";
+    : "把全部 " + openItems.length + " 条标记为“通过（未实测）”？";
   if(!confirm(msg)) return;
   openItems.forEach(function(it){
     const s = state.items[it.id];
     s.blocked = false;
     s.blockedBy = null;
     s.v = "pass";
-    s.assumed = (state.mode === "sequential");
+    // 两种模式一致：批量通过的都是“没逐条表态”的条目，一律 assumed_pass=true，
+    // 与 references/html-fallback.md 的契约一致。
+    s.assumed = true;
   });
   render();
 });

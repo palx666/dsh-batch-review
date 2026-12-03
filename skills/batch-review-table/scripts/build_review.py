@@ -33,6 +33,7 @@ import csv
 import io
 import json
 import os
+import secrets
 import sys
 import tempfile
 
@@ -76,11 +77,68 @@ def validate_items(data):
             )
 
 
-def render_html(data):
+TOKEN_FILE_ENV = "REVIEW_TOKEN_FILE"
+DEFAULT_TOKEN_NAME = "review-l2-token"
+FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def token_file_path(env=None):
+    """回传令牌 sidecar 的路径。
+
+    显式 REVIEW_TOKEN_FILE 优先；否则跟 REVIEW_OUT 同目录（默认系统 temp），
+    collect_server.py 用同一规则找它。
+    """
+    env = os.environ if env is None else env
+    explicit = env.get(TOKEN_FILE_ENV)
+    if explicit:
+        return os.path.abspath(explicit)
+    out = env.get("REVIEW_OUT")
+    folder = os.path.dirname(os.path.abspath(out)) if out else tempfile.gettempdir()
+    return os.path.join(folder, DEFAULT_TOKEN_NAME)
+
+
+def new_token():
+    return secrets.token_urlsafe(24)
+
+
+def write_token_file(path, token):
+    """原子写令牌文件（临时文件 + os.replace），尽量 0600。"""
+    folder = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".review-l2-token-", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(token + "\n")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def safe_cell(value):
+    """中和以 = + - @ 开头的单元格，避免 CSV/Excel 公式注入。
+
+    CSV 没有“单元格类型”，只能加单引号前缀让表格软件按文本处理。
+    """
+    text = "" if value is None else str(value)
+    if text[:1] in FORMULA_PREFIXES:
+        return "'" + text
+    return text
+
+
+def render_html(data, token=""):
     with open(TEMPLATE, encoding="utf-8") as f:
         tpl = f.read()
-    payload = js_json(data)
-    return tpl.replace("/*__REVIEW_DATA__*/", payload)
+    return (tpl.replace("/*__REVIEW_DATA__*/", js_json(data))
+               .replace("/*__REVIEW_TOKEN__*/", js_json(token)))
 
 
 def render_csv(data):
@@ -90,7 +148,7 @@ def render_csv(data):
     for it in data["items"]:
         title = it.get("label") or it.get("op") or ("第 %s 条" % it["id"])
         sub = it.get("expect") or it.get("boolDesc") or ""
-        w.writerow([it["id"], it.get("type", "confirm"), title, sub, "", ""])
+        w.writerow([it["id"], safe_cell(it.get("type", "confirm")), safe_cell(title), safe_cell(sub), "", ""])
     return buf.getvalue()
 
 
@@ -117,6 +175,12 @@ def render_xlsx(data, out_path):
         title = it.get("label") or it.get("op") or ("第 %s 条" % it["id"])
         sub = it.get("expect") or it.get("boolDesc") or ""
         ws.append([it["id"], it.get("type", "confirm"), title, sub, "", ""])
+    # openpyxl 会把 "=" 开头的字符串当公式写进去；显式标成文本（data_type="s"），
+    # 保存后读回来仍是字面量。+ - @ 目前 openpyxl 按文本写，一并加固。
+    for row in ws.iter_rows(min_row=2, max_row=ws.max_row, min_col=1, max_col=4):
+        for cell in row:
+            if isinstance(cell.value, str) and cell.value[:1] in FORMULA_PREFIXES:
+                cell.data_type = "s"
 
     dropdown = DataValidation(type="list", formula1='"%s"' % STATUS_CHOICES, allow_blank=True)
     dropdown.prompt = "选择：通过 / 不通过 / 待定 / 跳过"
@@ -191,9 +255,20 @@ def main():
         final = write_text(body, out, slug, "csv", encoding="utf-8-sig")  # BOM，方便 Excel 直接开
     else:
         out = args.out or os.path.join("review", slug + ".html")
-        html = render_html(data)
+        token = new_token()
+        html = render_html(data, token)
         body = html.replace("/*__REVIEW_PATH__*/", js_json(os.path.abspath(out)))
         final = write_text(body, out, slug, "html")
+        try:
+            tok_path = write_token_file(token_file_path(), token)
+        except Exception as exc:
+            sys.stderr.write(
+                "WARNING: 回传令牌文件写入失败（%r）\n"
+                "WARNING: collect_server.py 将无法启动；可用 REVIEW_TOKEN=<页面里的 const REVIEW_TOKEN> 手动指定。\n"
+                % (exc,))
+            sys.stderr.flush()
+        else:
+            print("TOKEN_FILE:", tok_path)
 
     print("OUT:", final)
     print("ITEMS:", len(data["items"]))

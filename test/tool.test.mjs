@@ -10,7 +10,9 @@ import {
   buildRows,
   buildReport,
   cancelledReport,
+  sliceOf,
 } from '../lib/tool.js';
+import { BatchReviewPanel } from '../lib/panel.js';
 
 test('idOf keeps explicit ids and falls back to the 1-based position', () => {
   assert.equal(idOf({ id: 7 }, 0), '7');
@@ -240,4 +242,45 @@ test('an exclusive option keeps its marker through to the panel', () => {
     { label: '都不做', exclusive: true },
     { label: 'none', exclusive: true },
   ]);
+});
+
+test('wait_ms is clamped to the documented 1000-300000 range', () => {
+  assert.equal(sliceOf({}), 90_000, 'the default slice is 90 s');
+  assert.equal(sliceOf({ wait_ms: 5_000 }), 5_000);
+  assert.equal(sliceOf({ wait_ms: 1_000 }), 1_000, 'the documented floor itself is accepted');
+  assert.equal(sliceOf({ wait_ms: 100 }), 1_000, 'below the floor is raised to it, not rejected');
+  assert.equal(sliceOf({ wait_ms: 300_000 }), 300_000);
+  assert.equal(sliceOf({ wait_ms: 999_999 }), 300_000, 'above the ceiling is capped');
+  assert.throws(
+    () => sliceOf({ wait_ms: 0 }),
+    (error) => /1000–300000/.test(error.message),
+    'the error names the real floor of 1000 ms',
+  );
+  assert.throws(
+    () => sliceOf({ wait_ms: 'soon' }),
+    (error) => /1000–300000/.test(error.message),
+  );
+});
+
+// The tool description promises that a label reading 都不做/无/none is mutually
+// exclusive automatically; that recognition lives in the panel, so pin it there
+// through the panel's public submit contract.
+test('a bare 无 option label is mutually exclusive automatically', () => {
+  const p = new BatchReviewPanel({ timeoutMs: 5_000, unrefTimer: false });
+  const { promise } = p.begin({ title: 'T', items: [
+    { id: '1', multiSelect: true, options: [
+      { label: '打 tag' },
+      { label: '无' },
+      { label: '无说明' },
+    ] },
+  ] });
+  promise.catch(() => {});
+  assert.throws(
+    () => p.submit({ answers: [{ id: '1', selected: ['打 tag', '无'] }] }),
+    (error) => error.code === 'CONFLICTING_SELECTION',
+    'the whole label 无 cannot sit next to another option',
+  );
+  // A label that merely starts with 无 is an ordinary option, not the sentinel.
+  const received = p.submit({ answers: [{ id: '1', selected: ['打 tag', '无说明'] }] });
+  assert.equal(received.received, 1);
 });

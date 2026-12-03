@@ -267,3 +267,62 @@ test('fixed verdict tones render in the active UI language regardless of the lab
     delete globalThis.document.documentElement;
   }
 });
+test('collapseUi flips the card class, label and aria state', () => {
+  const module = loadModule();
+  globalThis.document.documentElement = { lang: 'zh-CN' };
+  try {
+    assert.deepEqual(module.__test.collapseUi(false), {
+      collapsed: false,
+      cardClass: 'brx-card',
+      icon: '▾',
+      label: '收起',
+      expanded: true,
+    });
+    // The collapsed card keeps the header (title, progress, filled count) and
+    // hides the list and footer through the class; the button turns into 展开.
+    assert.deepEqual(module.__test.collapseUi(true), {
+      collapsed: true,
+      cardClass: 'brx-card collapsed',
+      icon: '▴',
+      label: '展开',
+      expanded: false,
+    });
+  } finally {
+    delete globalThis.document.documentElement;
+  }
+  globalThis.document.documentElement = { lang: 'en-US' };
+  try {
+    assert.equal(module.__test.collapseUi(false).label, 'Collapse');
+    assert.equal(module.__test.collapseUi(true).label, 'Expand');
+  } finally {
+    delete globalThis.document.documentElement;
+  }
+});
+
+test('the zh and en client dictionaries carry the same keys, including the collapse copy', () => {
+  const module = loadModule();
+  const service = makeLocaleService();
+  const { ctx } = makeClientCtx(() => service);
+  module.apply(ctx);
+  const registered = service.calls.filter((call) => call.kind === 'register');
+  const zh = registered.find((call) => call.locale === 'zh').dict;
+  const en = registered.find((call) => call.locale === 'en').dict;
+  assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
+  assert.equal(zh['panel.collapse'], '收起');
+  assert.equal(zh['panel.expand'], '展开');
+  assert.equal(en['panel.collapse'], 'Collapse');
+  assert.equal(en['panel.expand'], 'Expand');
+  assert.equal(zh['panel.resize'], '拖动调整高度');
+  assert.equal(en['panel.resize'], 'Drag to resize');
+});
+
+test('clampPanelHeight keeps a dragged panel between the floor and most of the viewport', () => {
+  const clamp = loadModule().__test.clampPanelHeight;
+  assert.equal(clamp(320, 800), 320);
+  assert.equal(clamp(10, 800), 220);
+  assert.equal(clamp(5000, 800), 720);
+  assert.equal(clamp('400', 800), 400);
+  assert.equal(clamp(Number.NaN, 800), 220);
+  // No usable viewport: the 720px fallback bounds it at 90%.
+  assert.equal(clamp(9999), 648);
+});

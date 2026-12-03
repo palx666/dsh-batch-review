@@ -20,7 +20,7 @@
 
 ## 实现形式
 
-Agent 调一次 `batch_review`，把清单交给 Web UI——默认面板阈值 1，单条与多条都走输入框上方的一屏面板（面板不在线时才退回原生卡片）；用户逐条表态后，工具返回一份结构化结果：每条一个结论 + 备注，外加一段可直接贴进回复的 `report_text`。面板由 DSH 自带的 web server 经 `/api/batch-review/*` 提供，**无需另开应用、不占额外端口**，而且［没表态］永远不会被当成［通过］。
+Agent 调一次 `batch_review`，把清单交给 Web UI——默认面板阈值 1，单条与多条都走输入框上方的一屏面板（面板不在线时才退回原生卡片）；用户逐条表态后，工具返回一份结构化结果：每条一个结论 + 备注，外加一段可直接贴进回复的 `report_text`。面板由 DSH 自带的 web server 经 `/api/batch-review/*` 提供，**无需另开应用、不占额外端口**，而且［没表态］永远不会被当成［通过］。面板高度可拖动顶边的手柄调整——条目多时不必只靠滚动条。
 
 ```text
 Agent → batch_review({ title, items: [6 条] })
@@ -55,21 +55,23 @@ Agent → batch_review({ title, items: [6 条] })
 |---|---|---|---|
 | Panel threshold（面板阈值） | 1 | 1–100 | 多少条起走面板；默认 1 = 全部走面板，设回 2+ 才让低于阈值的批次走原生卡片 |
 | Item cap（条目上限） | 100 | 1–500 | 一次批阅最多几条；超过直接驳回并提示拆批，不渲染 |
-| Timeout (ms)（超时） | 15 分钟 | 1 秒–24 小时 | 一次批阅在面板上的**总等待上限**；超时按取消返回（不会变成通过）。单次工具调用只等约 90 秒，然后返回 `pending: true` + `review_id`，需要再调一次续等 |
+| Timeout (ms)（超时） | 15 分钟 | 1 秒–24 小时 | 一次批阅在面板上的**总等待基准**；实际上限 = 基准 + 6 秒/条，默认最高 45 分钟（配置的基准更大时以配置为准）。超时按取消返回（不会变成通过）。单次工具调用只等约 90 秒，然后返回 `pending: true` + `review_id`，需要再调一次续等 |
 
-［高级设置］里另有：`virtualThreshold`（虚拟滚动阈值）、`maxBodyBytes`（请求体上限）、`allowExternalPersist`（允许持久化到工作目录外）、`injectRoutingRule`（是否把路由规则注入 system prompt）。这些**一般不需要改**，调整前请确认影响。
+［高级设置］里另有：`virtualThreshold`（虚拟滚动阈值）、`maxBodyBytes`（请求体上限）、`allowExternalPersist`（允许持久化到工作目录外）、`injectRoutingRule`（是否把路由规则注入 system prompt）。另有一个只在配置文件里改的 `allowNonLoopback`（默认 false；让面板接受非回环对端，用于把 DSH webServer 绑定到网卡时）。这些**一般不需要改**，调整前请确认影响。
 
 ## 安装
 
-**要求**：DeepSeek Harness `>=0.2.1-rc.3 <=0.2.2`（rc.3 起；0.2.2-rc.1 上已核对宿主 API 与客户端 slot，未做全量真机复测）、Node.js `>=20`。零运行时依赖、无构建步骤（纯 ESM）。
+**要求**：DeepSeek Harness `>=0.2.1-rc.3 <0.2.2 || >=0.2.2-rc.1 <=0.2.2`（0.2.2-rc.1 起包含 rc.1；宿主 API 与客户端 slot 已在 0.2.2-rc.1 上核对，未做全量真机复测）、Node.js `>=20`。零运行时依赖、无构建步骤（纯 ESM）。
 
 ```sh
-# 直接从仓库装
-dsh plugin --profile <profile> add github:palx666/dsh-batch-review
+# 装当前发布版（推荐，可复现；tag 指向与本地一致的提交）
+dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.1.2
 
-# 或钉住某个 tag（推荐，可复现）
-dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/archive/refs/tags/v1.0.0.tar.gz
+# 或钉住 tarball
+dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/archive/refs/tags/v1.1.2.tar.gz
 ```
+
+> `main` 分支可能落后于 tag（发布流程是先提交、再打 tag）；直接写 `github:palx666/dsh-batch-review` 装到的是 `main` 的现状，不保证是最新发布。市场条目若用 tarball，以 Release 附件为准。
 
 重启 DSH（`dsh web` 或桌面端）让插件加载。验证：Agent 的工具列表里应出现 `batch_review`。
 
@@ -118,7 +120,7 @@ dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/a
 
 三个通道各管一段：**面板 → HTML 批阅页 → Excel 表**，条数越多越往后。
 
-- 面板按 `group`（缺省用 `header`）把**连续**条目分组，每个组头带［全通过 / 全待定］批量按钮。100 条只要 Agent 先分类，是可操作的；平铺的 100 条不是。
+- 面板按 `group`（缺省用 `header`）把**连续**条目分组，每个组头带［清空］；组内是 confirm 条目时还会带［通过 / 不通过 / 待定］的批量按钮（只出现该组实际提供的结论类型，bool/choice/scale 组不显示这类按钮）。100 条只要 Agent 先分类，是可操作的；平铺的 100 条不是。
 - **50 条及以上**时面板顶部提示改用 Excel 表。`build_review.py --format xlsx` 生成的表自带［状态］列下拉（通过 / 不通过 / 待定 / 跳过），适合几十到上千条——逐条点选在 HTML 页里要点上千次，Excel 里可以下拉 + 拖动批量填。
 - xlsx 需要 `openpyxl`；没装时脚本会提示并**自动降级为 csv**（同样能填，只是没有下拉）。
 - `group` 是可选自由文本，分几类由 Agent 决定。
@@ -152,7 +154,7 @@ dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/a
 
 - **面板依赖客户端半区**：面板挂在 `conversation.input.dock`，只在挂载时轮询。宿主没有 `webServer`、客户端没加载 bundle、或用户不在会话页，都等于［面板不在线］，工具会降级到原生卡片而不是一直等。
 - **原生卡片没有续等**：等待是一次性的，例如在 PTC 模式下宿主执行预算（如 `run_code` 默认 2 分钟）会在用户作答前掐断它，这也是现在默认都走面板的原因之一。
-- **面板只接受回环 Host**：接口拒绝 `localhost` / `127.0.0.1` / `::1`（或 socket 自身绑定地址）以外的 `Host`，所以经反代、隧道访问 GUI 时面板不会出现，工具退回原生卡片、结论不丢；浏览器控制台会提示一次。
+- **面板只接受回环对端与回环 Host**：接口先拒绝非回环的 TCP 对端，再拒绝 `localhost` / `127.0.0.1` / `::1`（或 socket 自身绑定地址）以外的 `Host`；经反代、隧道访问 GUI 时面板不会出现（除非显式打开 `allowNonLoopback`），工具退回原生卡片、结论不丢；浏览器控制台会提示一次。
 - **原生卡片上说明文字并入标题**：`expect` / `boolDesc` / `detail` 会用破折号接在标题后（如［重启 — 不白屏］），不再作为宿主卡片的 `detail` 行下发——那一行的左边距只有 2px（标题所在的 header 是 24px）且继承主色，看起来像顶到标题左侧外的一条线。面板仍把说明作为独立的、缩进且灰色的说明行显示。
 - **原生卡片只认 root Agent**：`userQuestions.ask()` 只接受 live runtime root，子代理走到卡片路径会拿到 `DELEGATED_CALLER`。面板路径不经过这个宿主调用，所以面板在线时子代理仍能通过面板提问。
 - **持久化需显式开启**：批阅结果默认不落盘；传 `persist: "<路径>"` 才会把结论写成 UTF-8 JSON（返回的 `persisted` 是实际写入的绝对路径）。`persist` 默认只能写 agent 工作区 / 宿主进程 cwd 子树，写到别处需在配置里设 `allowExternalPersist: true`。不传的话，会话中途结束就是 `cancelled: true`，需要重新问一遍。设置页会单独写自己的配置文件（见下一条）。
@@ -161,10 +163,19 @@ dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/a
 - **中文只是兜底**：既无面板上报、也无显式 `lang` 时，选项标签（`confirm`：［通过 / 不通过 / 待定］，`bool`：［是 / 否］）与 `report_text` 回退中文；其余情况跟随界面语言或 `lang` 参数。
 - **样式只用 DSH 主题变量**：原生卡片的外观完全由 DSH 提供；面板的 CSS 全部使用 `--dsw-*` 主题变量（无硬编码颜色），跟随 DSH 亮色/暗色切换。已在 DSH `0.2.1-rc.5` 下实测 orca-maid 0.1.1、maid-atelier 0.1.9、orca-link 0.1.9、deep-whale-manager 0.1.8、maid-whale-webui 0.1.1（DeepSeek Cloud Paper）可读。
 
+## 安全边界
+
+- **session id 是界面隔离，不是用户认证**：批阅只显示给发起它的会话；它不构成跨用户权限控制，同一 DSH 用户的其他会话/页面仍可能读到本机路由的返回。
+- **本机同用户进程可访问本机路由**：`/api/batch-review/*` 挂在宿主 webServer 上，默认只接受回环对端（`127.0.0.1` / `::1` / IPv4-mapped）。同一台机器、同一用户运行的其他程序可以请求这些路由；把 `allowNonLoopback` 打开（或经反代 / 隧道）会扩大暴露面，需要自行在网络层加认证。
+- **HTML 回传只信任本机生成的页面**：`collect_server.py` 用页面内嵌的一次性 token 认证提交；不要把回传端口暴露到局域网，也不要把生成的页面交给不受信任的人。
+- **设置文件**：`$DSH_HOME/dsh-batch-review.config.json`（默认 `~/.dsh/dsh-batch-review.config.json`）。卸载插件不会删除该文件，也不会删除你用 `persist` 主动写出的结果。
+- **路由规则注入默认开启**：`injectRoutingRule` 默认把「需要用户表态时用 batch_review」写进 system prompt；纯文字用户可以关掉它，或在本机修改 `lib/prompt.js` 的注入文本以收窄触发条件。
+
 ## 开发
 
 ```sh
-node --test     # 映射、折叠、报告、插件注册
+node --test     # 映射、折叠、报告、插件注册（Node 20/22/24）
+python -m unittest discover -s skills/batch-review-table/scripts -p 'test_review_collect.py' -v   # 回传服务
 ```
 
 HTML 回退有自己的冒烟路径：
@@ -174,6 +185,18 @@ python skills/batch-review-table/scripts/build_review.py --data examples/items.j
 python skills/batch-review-table/scripts/build_review.py --data examples/items.json --format xlsx --out review/demo.xlsx
 python skills/batch-review-table/scripts/collect_server.py   # 然后用浏览器打开 review/demo.html
 ```
+
+## 升级与卸载
+
+```sh
+# 升级：装新 tag（先看 CHANGELOG）
+dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.1.2
+
+# 卸载
+dsh plugin --profile <profile> remove dsh-batch-review
+```
+
+卸载不会删除 `$DSH_HOME/dsh-batch-review.config.json`，也不会删除你用 `persist` 写出的结果；重置设置可在设置页点「重置」，或删除该配置文件后重启。
 
 ## 许可
 

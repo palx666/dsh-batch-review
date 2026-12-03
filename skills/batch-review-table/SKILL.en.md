@@ -111,8 +111,8 @@ Pass every item in one call:
   panel numbers options by array order, so combination text fights the numbering.
   `verdict` joins the labels with the active language's separator (［、］ in Chinese,
   ", " in English) and `selected[]` keeps the array. Mark a **mutually exclusive**
-  option (e.g. "都不做"/"none") with `"exclusive": true` — a label reading 都不做 or
-  none is recognised automatically: ticking it clears the others, ticking another
+  option (e.g. "都不做"/"无"/"none") with `"exclusive": true` — a label reading 都不做,
+  无 or none is recognised automatically: ticking it clears the others, ticking another
   clears it, and the server rejects a submit that combines both;
 - `id` must be unique: answers map back by id, and duplicate ids are rejected by
   the tool;

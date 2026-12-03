@@ -20,7 +20,7 @@ Multi-item review for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 
 ## How it works
 
-One `batch_review` tool call hands the agent's checklist to the Web UI — the one-screen panel in the input dock by default (panel threshold 1, so a single item uses it too; the native card is only the fallback when the panel is offline) — and returns one structured result: a verdict and a note per item, plus a ready-to-read report. The panel is served by the host's own web server under `/api/batch-review/*`, so there is no separate app to open and no extra port — and a blank item never counts as approved.
+One `batch_review` tool call hands the agent's checklist to the Web UI — the one-screen panel in the input dock by default (panel threshold 1, so a single item uses it too; the native card is only the fallback when the panel is offline) — and returns one structured result: a verdict and a note per item, plus a ready-to-read report. The panel is served by the host's own web server under `/api/batch-review/*`, so there is no separate app to open and no extra port — and a blank item never counts as approved. Drag the grip on the panel's top edge to make it taller or shorter, so a long review does not have to be scrolled row by row.
 
 ```text
 agent → batch_review({ title, items: [6 items] })
@@ -55,21 +55,23 @@ Settings → left-nav Batch review has three basic settings:
 |---|---|---|---|
 | Panel threshold | 1 | 1–100 | Item count from which the panel takes over; the default 1 means everything uses the panel — set it to 2+ to send small batches to the native card |
 | Item cap | 100 | 1–500 | Most items in one review; above that the call is rejected with a split-the-batch message and nothing renders |
-| Timeout (ms) | 15 min | 1 s – 24 h | Total ceiling for one review to stay on the panel; a timeout comes back as cancelled (never a pass). One tool call waits only ~90 s, then returns `pending: true` + `review_id`; call again to resume |
+| Timeout (ms) | 15 min | 1 s – 24 h | Base budget for one review to stay on the panel; the effective ceiling is this base plus 6 s per item, capped at 45 min (a larger configured base is respected). A timeout comes back as cancelled (never a pass). One tool call waits only ~90 s, then returns `pending: true` + `review_id`; call again to resume |
 
-Under **Advanced** there are also `virtualThreshold`, `maxBodyBytes`, `allowExternalPersist` and `injectRoutingRule` (whether the routing rule is injected into the system prompt). These **rarely need changing**; check the effect before you touch them.
+Under **Advanced** there are also `virtualThreshold`, `maxBodyBytes`, `allowExternalPersist` and `injectRoutingRule` (whether the routing rule is injected into the system prompt). A further setting, `allowNonLoopback` (default false), exists only in the config file: it lets the panel accept a non-loopback peer, for a host webServer bound to a network card. These **rarely need changing**; check the effect before you touch them.
 
 ## Install
 
-**Requirements**: DeepSeek Harness `>=0.2.1-rc.3 <=0.2.2` (from rc.3; host APIs and client slots checked on 0.2.2-rc.1, no full manual re-test), Node.js `>=20`. No runtime dependencies, no build step — plain ESM.
+**Requirements**: DeepSeek Harness `>=0.2.1-rc.3 <0.2.2 || >=0.2.2-rc.1 <=0.2.2` (0.2.2-rc.1 and newer prereleases included; host APIs and client slots checked on 0.2.2-rc.1, no full manual re-test), Node.js `>=20`. No runtime dependencies, no build step — plain ESM.
 
 ```sh
-# from the repository
-dsh plugin --profile <profile> add github:palx666/dsh-batch-review
+# the current release (recommended for reproducibility; the tag points at the shipped commit)
+dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.1.2
 
-# or a pinned tag (recommended for reproducibility)
-dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/archive/refs/tags/v1.0.0.tar.gz
+# or the pinned tarball
+dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/archive/refs/tags/v1.1.2.tar.gz
 ```
+
+> `main` may lag behind the tags (the release flow commits first, then tags); installing `github:palx666/dsh-batch-review` without a ref gets whatever `main` currently is, not necessarily the latest release. If the marketplace entry uses a tarball, the Release asset is authoritative.
 
 Restart the host (`dsh web` / the desktop app) so the plugin loads. To verify, check that the agent's tool list contains `batch_review`.
 
@@ -118,7 +120,7 @@ Rules the tool enforces for the model:
 
 Three channels, one per size range: **panel → HTML review page → Excel sheet**.
 
-- The panel groups **consecutive** items by `group` (falling back to `header`), and every group heading carries All Pass / All Pending batch buttons. A 100-item batch is workable when the agent sorts it into groups first; a flat 100-item list is not.
+- The panel groups **consecutive** items by `group` (falling back to `header`); every group heading carries a Clear button, and a group of confirm items also gets the Pass / Fail / Pending batch buttons (only the verdict types the group actually offers — bool/choice/scale groups show none of these). A 100-item batch is workable when the agent sorts it into groups first; a flat 100-item list is not.
 - **From 50 items up** the panel shows a hint pointing at the Excel sheet. `build_review.py --format xlsx` writes a sheet whose status column already has a dropdown (通过 / 不通过 / 待定 / 跳过), which suits dozens to a thousand rows — clicking through the HTML page a thousand times is not viable, while Excel takes a dropdown plus a drag-fill.
 - xlsx needs `openpyxl`; without it the script says so and **falls back to csv** automatically (fillable, just no dropdown).
 - Item `group` is optional and free-form; the agent decides the split.
@@ -152,7 +154,7 @@ English and Chinese are both supported, defaulting to the GUI language and switc
 
 - **The panel needs its client half.** It lives in `conversation.input.dock` and only polls while mounted. A host without `webServer`, a client build that does not load the bundle, or a user on another page all mean “no panel”, and the tool degrades to the native card rather than waiting forever.
 - **The native card has no resume.** Its wait is one-shot; in PTC mode a host execution budget (e.g. `run_code`'s 2-minute default) can cut it off before the user answers — one more reason everything now defaults to the panel.
-- **The panel only accepts a loopback Host.** Its routes refuse any `Host` that is not `localhost` / `127.0.0.1` / `::1` (or the address the socket itself is bound to), so a GUI reached through a reverse proxy or tunnel gets no panel — the tool falls back to the native card and no verdict is lost. The browser console says so once.
+- **The panel only accepts a loopback peer and a loopback Host.** Its routes first refuse a non-loopback TCP peer, then any `Host` that is not `localhost` / `127.0.0.1` / `::1` (or the address the socket itself is bound to); a GUI reached through a reverse proxy or tunnel gets no panel (unless `allowNonLoopback` is set) — the tool falls back to the native card and no verdict is lost. The browser console says so once.
 - **On the native card, the explanation is part of the title.** `expect` / `boolDesc` / `detail` are appended to the title with an em dash (“重启 — 不白屏”) rather than sent as the card's own `detail` row: that row is indented 2px against the title's 24px header padding and keeps the primary colour, so it read as a line sticking out to the left of the title. The panel still shows the explanation on its own indented, secondary-coloured line.
 - **Native cards are root-agent only.** `userQuestions.ask()` accepts only the live runtime root, so a subagent that lands on the native card fails with `DELEGATED_CALLER`. The panel path does not go through that host call, so a subagent can still ask through the panel while it is mounted.
 - **Persistence is opt-in.** Nothing about a review is written to disk by default; pass `persist: "<path>"` and the verdicts are saved as UTF-8 JSON (the returned `persisted` field is the absolute path actually written). `persist` is confined to the agent workspace / host process cwd subtree unless the profile sets `allowExternalPersist: true`. Without `persist`, a session that ends mid-review returns `cancelled: true` and the batch must be asked again. The Settings section keeps its own config file (see the cap entry below).
@@ -161,10 +163,19 @@ English and Chinese are both supported, defaulting to the GUI language and switc
 - **Chinese is only the fallback.** With no panel report and no explicit `lang`, option labels (`confirm`: 通过 / 不通过 / 待定, `bool`: 是 / 否) and `report_text` fall back to Chinese. Anywhere else they follow the UI language, or the `lang` argument.
 - **Theme tokens only.** Native cards are styled entirely by DSH; the panel's own CSS uses `--dsw-*` theme tokens exclusively (no literal colors), so it follows the host's light/dark switch. Verified readable on DSH `0.2.1-rc.5` with orca-maid 0.1.1, maid-atelier 0.1.9, orca-link 0.1.9, deep-whale-manager 0.1.8 and maid-whale-webui 0.1.1 (DeepSeek Cloud Paper).
 
+## Security boundaries
+
+- **The session id is UI isolation, not user authentication.** A review is shown only to the session that asked for it, but it is not a cross-user permission control: another session or page of the same DSH user can still reach the local routes' responses.
+- **Same-user local processes can reach the local routes.** `/api/batch-review/*` is served by the host webServer and, by default, accepts only loopback peers (`127.0.0.1` / `::1` / IPv4-mapped). Other programs running as the same user on the same machine can call these routes; enabling `allowNonLoopback` (or putting the GUI behind a reverse proxy / tunnel) widens the exposure and needs network-level authentication of your own.
+- **The HTML collector trusts only a page it generated locally.** `collect_server.py` authenticates submissions with a one-shot token embedded in the page; do not expose the collector port to a LAN and do not hand a generated page to someone you do not trust.
+- **Settings file.** `$DSH_HOME/dsh-batch-review.config.json` (default `~/.dsh/dsh-batch-review.config.json`). Uninstalling the plugin leaves it in place, and it never removes results you wrote with `persist`.
+- **The routing rule is injected by default.** `injectRoutingRule` writes "use batch_review when the user owes a decision" into the system prompt; text-only users can switch it off, or edit the injected text in `lib/prompt.js` locally to narrow the trigger.
+
 ## Development
 
 ```sh
-node --test     # mapping, folding, report and plugin registration
+node --test     # mapping, folding, report and plugin registration (Node 20/22/24)
+python -m unittest discover -s skills/batch-review-table/scripts -p 'test_review_collect.py' -v   # collector
 ```
 
 The HTML fallback has its own smoke path:
@@ -174,6 +185,18 @@ python skills/batch-review-table/scripts/build_review.py --data examples/items.j
 python skills/batch-review-table/scripts/build_review.py --data examples/items.json --format xlsx --out review/demo.xlsx
 python skills/batch-review-table/scripts/collect_server.py   # then open review/demo.html
 ```
+
+## Upgrade and uninstall
+
+```sh
+# upgrade: install the new tag (read the CHANGELOG first)
+dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.1.2
+
+# uninstall
+dsh plugin --profile <profile> remove dsh-batch-review
+```
+
+Uninstalling leaves `$DSH_HOME/dsh-batch-review.config.json` in place and never removes results you wrote with `persist`. To reset the settings, press 重置 in the Settings section, or delete that file and restart.
 
 ## License
 

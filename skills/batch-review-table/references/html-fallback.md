@@ -25,7 +25,9 @@ python scripts/collect_server.py
 ```
 
 - 输出 `WARNING` 说明 `--out` 写不了、回退到了临时目录（重启即清空），按上面第 2 条处理；
-- 收集器启动后打印 `listening 127.0.0.1:<port>`，页面会自动探测同一组端口；
+- 生成 HTML 时同时生成一个随机令牌：写进页面（`const REVIEW_TOKEN`），并写 sidecar 文件（默认与 `REVIEW_OUT` 同目录的 `review-l2-token`，即 `<temp>/review-l2-token`；`REVIEW_TOKEN_FILE` 可覆盖）。先 build 再启动服务，顺序反了 `collect_server.py` 会直接报错退出；
+- 重新 build 会换新令牌：旧服务还在跑时用新页面提交会 403，重启收集器即可；
+- 收集器启动后打印 `listening 127.0.0.1:<port>` 和 `token=<令牌文件>`，页面会自动探测同一组端口；
 - 提交失败就让用户用页面上的［复制结果］把 JSON 贴回来。
 
 ## 离线导出（不开浏览器）
@@ -38,6 +40,8 @@ python scripts/build_review.py --data items.json --format xlsx --out review/<slu
 
 没装 `openpyxl` 时脚本会提示并自动降级为 csv（仍可填写，只是没有下拉）；也可以显式 `--format csv`。
 
+标题/说明以 `= + - @` 开头时会做公式注入中和：CSV 加单引号前缀（按文本处理），XLSX 显式标成文本单元格（不会当公式执行）。
+
 填完把文件发回来即可。Excel/CSV 没有进度条 / 阻塞联动，适合条数多但逐条独立的场景。
 
 ## 回传协议（排错用）
@@ -45,11 +49,14 @@ python scripts/build_review.py --data items.json --format xlsx --out review/<slu
 | 项 | 行为 |
 |---|---|
 | 端口 | `REVIEW_PORTS`，默认 `8777,8778,8779,8780`，按序取第一个可绑的；页面用同一组端口探测 |
-| `GET /health` | `200 {"ok":true,"service":"review-collect","version":"2"}` |
-| `POST /submit` | body 必须含 `items[]`；返回 `200 {"ok":true,"received":<n>,"version":"2"}` |
-| `OPTIONS *` | `204` + CORS 头（含 `Access-Control-Allow-Private-Network: true`，否则 Chrome 会拦 `file://` 页面访问 127.0.0.1） |
-| 收尾 | 首次提交后再等 `REVIEW_GRACE`（默认 10s），只保留最后一次；结果写 `REVIEW_OUT`（默认 `<temp>/review-l2-result.json`） |
-| 超时 | `REVIEW_TIMEOUT`（默认 900s）内没有提交 → 打印 `timeout`，退出码 1 |
+| 令牌 | `build_review.py` 生成 HTML 时用 `secrets.token_urlsafe(24)` 生成随机令牌，写进页面 `const REVIEW_TOKEN`，并原子写入 sidecar：`REVIEW_TOKEN_FILE` 指定，默认与 `REVIEW_OUT` 同目录的 `review-l2-token`。`collect_server.py` 启动时先读 `REVIEW_TOKEN` 环境变量，否则读该文件；都没有 → 打印 `ERROR: 没有回传令牌` 并以退出码 2 退出 |
+| `GET /health` | `200 {"ok":true,"service":"review-collect","version":"2"}`；**不需要令牌**（页面靠它探测端口） |
+| `POST /submit` | 必须带 `X-Review-Token`：缺失/不匹配 → `403 {"ok":false,"error":"bad token"}`（`hmac.compare_digest` 比对）；body 必须含 `items[]`；成功返回 `200 {"ok":true,"received":<n>,"version":"2"}` |
+| 结构校验 | items 元素只允许 `id/type/title/state/answer/blocked_by/assumed_pass/note` 八个字段，未知字段、未知 `type/state`、超长字符串、重复 id、超过 1000 条 → `400`。服务端按白名单**重建** `report_text` 与 `summary`，页面传来的这两个字段不被采纳 |
+| `OPTIONS *` | `204` + CORS 头（`Access-Control-Allow-Headers` 含 `X-Review-Token`；含 `Access-Control-Allow-Private-Network: true`，否则 Chrome 会拦 `file://` 页面访问 127.0.0.1） |
+| Origin | 只放行 file:// 页面（Origin/Referer 缺失、`null`、`file://...`），其它 http(s) 来源 → `403`。注意 `file://` 是 opaque origin，页面外部程序也能伪造这些头；**真正的门是令牌**，Origin 只是粗筛 |
+| 收尾 | 首次提交后再等 `REVIEW_GRACE`（默认 10s），只保留最后一次；结果原子写 `REVIEW_OUT`（默认 `<temp>/review-l2-result.json`）：先写同目录临时文件再 `os.replace`，不会穿透预置的硬链接/符号链接 |
+| 超时 | 总时长 `REVIEW_TIMEOUT`（默认 900s）内没有提交 → 打印 `timeout`，退出码 1；单次请求 body 读取 `REVIEW_READ_TIMEOUT`（默认 10s，单线程所以并发有界），半截 POST 返回 `408`，不会让 `/health` 或整个进程卡死 |
 
 ## 结果契约（HTML 回退提交的 JSON）
 
@@ -67,6 +74,7 @@ python scripts/build_review.py --data items.json --format xlsx --out review/<slu
 ```
 
 - `state`：`pass` 通过 / `fail` 不通过 / `skip` 待定 / `block` 被前一条阻塞 / `open` 未表态；
-- `assumed_pass: true` = 用户点了［全部通过］但没实测，转述时必须说明；
+- `bool` 条目：页面是「是 / 否」两个按钮，不是勾选框；`answer` 为 `"是"` / `"否"` / 空。取消选择写 `null`（不是 `false`），只有明确点「否」才是 `false`；`state` 仍是 `pass`（已填）/ `open`；
+- `assumed_pass: true` = 用户点了［全部通过］/［剩余视为通过］但没逐条实测；**顺序与独立两种模式一致**，转述时必须说明（服务端重建 `report_text` 时也会补「（未实测）」）；
 - `blocked_by`：顺序模式下被哪条阻塞（1-based id）；
-- 最省事的是直接读 `report_text`；需要逐条处理再读 `items`。
+- `report_text` 由服务端按 `items` 重建（页面传的不采信），最省事是直接读它；需要逐条处理再读 `items`。

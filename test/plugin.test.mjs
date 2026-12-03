@@ -48,6 +48,25 @@ function makeCtx(ask) {
 
 const exec = { agent: {}, signal: new AbortController().signal };
 
+// Test-only keep-alive for the tests that await a review the panel never settles.
+//
+// lib/tool.js#waitSlice() deliberately unref()s its slice timer: in a real host a
+// pending review must never keep the process alive on its own. Inside
+// `node --test` that leaves the test process holding no ref'd handle while it
+// awaits a pending review, so Node 20/22's runner concludes the event loop has
+// drained and cancels the whole file ("Promise resolution is still pending but
+// the event loop has already resolved"). The interval below is the test
+// process's own ref'd handle; each waiting test releases it in a finally block.
+function keepLoopAlive(intervalMs = 50) {
+  const timer = setInterval(() => {}, intervalMs);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    clearInterval(timer);
+  };
+}
+
 test('apply registers the batch_review tool and the bundled skill provider', () => {
   const ctx = makeCtx(async () => ({ answers: [] }));
   apply(ctx);
@@ -531,31 +550,37 @@ test('a BUSY panel fallback is reported as degraded', async () => {
 });
 
 test('a live review gets more total wait as the list grows', async () => {
-  const seen = [];
-  const panel = {
-    available: () => true,
-    timeoutMs: 900000,
-    begin: (request) => {
-      seen.push(request.timeoutMs);
-      return {
-        id: 'r' + seen.length,
-        promise: new Promise(() => {}),
-        review: { id: 'r' + seen.length, title: 'T', items: request.items },
-      };
-    },
-  };
-  const ctx = makeCtx(async () => ({ answers: [] }));
-  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  // The fake panel's promise never settles, so the only ref'd handle is this one.
+  const release = keepLoopAlive();
+  try {
+    const seen = [];
+    const panel = {
+      available: () => true,
+      timeoutMs: 900000,
+      begin: (request) => {
+        seen.push(request.timeoutMs);
+        return {
+          id: 'r' + seen.length,
+          promise: new Promise(() => {}),
+          review: { id: 'r' + seen.length, title: 'T', items: request.items },
+        };
+      },
+    };
+    const ctx = makeCtx(async () => ({ answers: [] }));
+    const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
 
-  await tool.execute({ items: [{ id: 1 }, { id: 2 }], wait_ms: 100 }, exec);
-  await tool.execute({
-    items: Array.from({ length: 100 }, (_, i) => ({ id: i + 1 })),
-    wait_ms: 100,
-  }, exec);
+    await tool.execute({ items: [{ id: 1 }, { id: 2 }], wait_ms: 100 }, exec);
+    await tool.execute({
+      items: Array.from({ length: 100 }, (_, i) => ({ id: i + 1 })),
+      wait_ms: 100,
+    }, exec);
 
-  // base 15 min + 6 s/item, capped at 45 min: 2 items -> 15m12s, 100 -> 25 min.
-  assert.equal(seen[0], 900000 + 2 * 6000);
-  assert.equal(seen[1], 900000 + 100 * 6000);
+    // base 15 min + 6 s/item, capped at 45 min: 2 items -> 15m12s, 100 -> 25 min.
+    assert.equal(seen[0], 900000 + 2 * 6000);
+    assert.equal(seen[1], 900000 + 100 * 6000);
+  } finally {
+    release();
+  }
 });
 
 test('the 45-minute cap bounds growth but never overrides a larger configured base', () => {
@@ -567,25 +592,30 @@ test('the 45-minute cap bounds growth but never overrides a larger configured ba
 });
 
 test('resending the same items while the panel waits reuses the review instead of degrading', async () => {
-  const p = new BatchReviewPanel({ timeoutMs: 5000, unrefTimer: false });
-  p.touch();
-  const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));
-  const tool = makeBatchReviewTool(ctx, { panel: p, panelThreshold: 1 });
-  const items = [{ id: 1, type: 'confirm' }];
+  const release = keepLoopAlive();
+  try {
+    const p = new BatchReviewPanel({ timeoutMs: 5000, unrefTimer: false });
+    p.touch();
+    const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));
+    const tool = makeBatchReviewTool(ctx, { panel: p, panelThreshold: 1 });
+    const items = [{ id: 1, type: 'confirm' }];
 
-  const first = await tool.execute({ items, wait_ms: 300 }, exec);
-  assert.equal(first.pending, true);
-  assert.equal(first.surface, 'panel');
+    const first = await tool.execute({ items, wait_ms: 300 }, exec);
+    assert.equal(first.pending, true);
+    assert.equal(first.surface, 'panel');
 
-  // The caller ignored pending and resent the same items: that must resume the
-  // live review, not flip onto the native card.
-  const second = await tool.execute({ items, wait_ms: 300 }, exec);
+    // The caller ignored pending and resent the same items: that must resume the
+    // live review, not flip onto the native card.
+    const second = await tool.execute({ items, wait_ms: 300 }, exec);
 
-  assert.equal(second.surface, 'panel');
-  assert.equal(second.surface_reason, null);
-  assert.equal(second.pending, true);
-  assert.equal(second.review_id, first.review_id);
-  p.cancel({});
+    assert.equal(second.surface, 'panel');
+    assert.equal(second.surface_reason, null);
+    assert.equal(second.pending, true);
+    assert.equal(second.review_id, first.review_id);
+    p.cancel({});
+  } finally {
+    release();
+  }
 });
 
 test('a BUSY fallback says it on the first card question, not only in the report', async () => {
@@ -635,33 +665,38 @@ test('a relative persist path resolves against the agent workspace', async () =>
 
 
 test('a live panel returns pending with a review_id when the slice expires', async () => {
-  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
-  panel.touch();
-  const ctx = makeCtx(async () => {
-    throw new Error('native card must not be used');
-  });
-  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const release = keepLoopAlive();
+  try {
+    const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+    panel.touch();
+    const ctx = makeCtx(async () => {
+      throw new Error('native card must not be used');
+    });
+    const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
 
-  const first = await tool.execute(
-    { title: 'T', items: [{ id: 1, type: 'confirm' }], wait_ms: 1000 },
-    exec,
-  );
-  assert.equal(first.pending, true);
-  assert.equal(first.surface, 'panel');
-  assert.ok(first.review_id, 'a pending call hands back the resumable id');
-  assert.match(first.report_text, /review_id/);
-  assert.match(first.report_text, /先记住这个 review_id/, 'the report tells the caller to keep the id');
-  assert.match(first.report_text, /不要重新发这批条目/, 'and that resending is not a resume');
-  assert.equal(first.summary.total, 1);
+    const first = await tool.execute(
+      { title: 'T', items: [{ id: 1, type: 'confirm' }], wait_ms: 1000 },
+      exec,
+    );
+    assert.equal(first.pending, true);
+    assert.equal(first.surface, 'panel');
+    assert.ok(first.review_id, 'a pending call hands back the resumable id');
+    assert.match(first.report_text, /review_id/);
+    assert.match(first.report_text, /先记住这个 review_id/, 'the report tells the caller to keep the id');
+    assert.match(first.report_text, /不要重新发这批条目/, 'and that resending is not a resume');
+    assert.equal(first.summary.total, 1);
 
-  // The review is still on the panel. Submit it, then resume: the verdicts
-  // arrive on the resumed call, not lost with the expired slice.
-  panel.submit({ answers: [{ id: '1', selected: ['通过'] }] });
-  const resumed = await tool.execute({ review_id: first.review_id, wait_ms: 1000 }, exec);
-  assert.equal(resumed.pending, false);
-  assert.equal(resumed.review_id, first.review_id);
-  assert.equal(resumed.items[0].verdict, '通过');
-  assert.equal(resumed.summary.filled, 1);
+    // The review is still on the panel. Submit it, then resume: the verdicts
+    // arrive on the resumed call, not lost with the expired slice.
+    panel.submit({ answers: [{ id: '1', selected: ['通过'] }] });
+    const resumed = await tool.execute({ review_id: first.review_id, wait_ms: 1000 }, exec);
+    assert.equal(resumed.pending, false);
+    assert.equal(resumed.review_id, first.review_id);
+    assert.equal(resumed.items[0].verdict, '通过');
+    assert.equal(resumed.summary.filled, 1);
+  } finally {
+    release();
+  }
 });
 
 test('resuming an unknown review id fails with a clear error', async () => {
@@ -682,28 +717,33 @@ test('wait_ms must be a positive number', async () => {
 });
 
 test('resuming a live review before submit waits another slice instead of failing', async () => {
-  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
-  panel.touch();
-  const ctx = makeCtx(async () => {
-    throw new Error('native card must not be used');
-  });
-  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const release = keepLoopAlive();
+  try {
+    const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+    panel.touch();
+    const ctx = makeCtx(async () => {
+      throw new Error('native card must not be used');
+    });
+    const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
 
-  const first = await tool.execute(
-    { title: 'T', items: [{ id: 1, type: 'confirm' }], wait_ms: 1000 },
-    exec,
-  );
-  assert.equal(first.pending, true);
+    const first = await tool.execute(
+      { title: 'T', items: [{ id: 1, type: 'confirm' }], wait_ms: 1000 },
+      exec,
+    );
+    assert.equal(first.pending, true);
 
-  // Resume while the review is still live (the user has not submitted yet): it
-  // must wait another slice and return pending again, not throw.
-  const second = await tool.execute({ review_id: first.review_id, wait_ms: 1000 }, exec);
-  assert.equal(second.pending, true);
-  assert.equal(second.review_id, first.review_id);
+    // Resume while the review is still live (the user has not submitted yet): it
+    // must wait another slice and return pending again, not throw.
+    const second = await tool.execute({ review_id: first.review_id, wait_ms: 1000 }, exec);
+    assert.equal(second.pending, true);
+    assert.equal(second.review_id, first.review_id);
 
-  // A submit completes the review; the next resume collects the verdicts.
-  panel.submit({ answers: [{ id: '1', selected: ['通过'] }] });
-  const third = await tool.execute({ review_id: first.review_id, wait_ms: 1000 }, exec);
-  assert.equal(third.pending, false);
-  assert.equal(third.items[0].verdict, '通过');
+    // A submit completes the review; the next resume collects the verdicts.
+    panel.submit({ answers: [{ id: '1', selected: ['通过'] }] });
+    const third = await tool.execute({ review_id: first.review_id, wait_ms: 1000 }, exec);
+    assert.equal(third.pending, false);
+    assert.equal(third.items[0].verdict, '通过');
+  } finally {
+    release();
+  }
 });

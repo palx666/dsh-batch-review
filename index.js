@@ -40,6 +40,10 @@ export function apply(ctx, rawConfig) {
     timeoutMs: config.panelTimeoutMs,
     maxBodyBytes: config.maxBodyBytes,
     virtualThreshold: config.virtualThreshold,
+    // Off by default: the panel routes trust only a loopback TCP peer. Set it in
+    // the settings file (or the cordis config) only when the web server is bound
+    // to a network card and the browser reaches it by that address.
+    allowNonLoopback: config.allowNonLoopback,
     // The Settings → left-nav ［批阅面板］ section reads and writes these through
     // GET/POST /config.
     settings: {
@@ -68,10 +72,15 @@ export function apply(ctx, rawConfig) {
         panel.timeoutMs = config.panelTimeoutMs;
         panel.maxBodyBytes = config.maxBodyBytes;
         panel.virtualThreshold = config.virtualThreshold;
+        panel.allowNonLoopback = config.allowNonLoopback === true;
         return { ...config };
       },
     },
   });
+
+  // An unloaded plugin must leave no waiting review and no timeout timer behind:
+  // the disposer settles a live review as CANCELLED and forgets the cache.
+  ctx.effect(() => () => panel.dispose());
 
   ctx.effect(() => {
     const dispose = ctx.tools.register(makeBatchReviewTool(ctx, { panel, config }));
