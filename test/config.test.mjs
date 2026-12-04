@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -10,6 +10,7 @@ import {
   configPath,
   normalize,
   readFileConfig,
+  removedConfigKeys,
   resolveConfig,
   writeFileConfig,
 } from '../lib/config.js';
@@ -32,6 +33,36 @@ test('injectRoutingRule is a boolean knob with a true default', () => {
   assert.equal(normalize({ injectRoutingRule: 'no' }).errors.length, 1);
   // null drops the stored override and hands the key back to the cordis layer.
   assert.deepEqual(normalize({ injectRoutingRule: null }).removals, ['injectRoutingRule']);
+});
+
+test('allowNonLoopback is removed: no default, no value, and it is reported', () => {
+  assert.equal('allowNonLoopback' in DEFAULTS, false, 'the default is gone');
+  const result = normalize({ allowNonLoopback: true, panelThreshold: 3 });
+  assert.deepEqual(result.values, { panelThreshold: 3 }, 'a leftover value is never applied');
+  assert.deepEqual(result.deprecated, ['allowNonLoopback']);
+  assert.equal(result.errors.length, 0, 'an old key is not an error');
+  assert.deepEqual(normalize({ allowNonLoopback: false }).values, {});
+  assert.deepEqual(normalize({ allowNonLoopback: null }).removals, [], 'null no longer means delete');
+  assert.deepEqual(normalize({}).deprecated, []);
+  assert.deepEqual(removedConfigKeys({ allowNonLoopback: null }), ['allowNonLoopback'],
+    'the upper layer can warn even for a null leftover');
+  assert.equal(
+    'allowNonLoopback' in resolveConfig({ allowNonLoopback: true }, 'no-such-settings-file.json'),
+    false,
+    'the resolved config has no such key',
+  );
+});
+
+test('a legacy allowNonLoopback in the settings file is ignored and dropped on save', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-batch-review-config-'));
+  const file = join(dir, 'config.json');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(file, JSON.stringify({ allowNonLoopback: true, maxItems: 20 }), 'utf8');
+  assert.deepEqual(readFileConfig(file), { maxItems: 20 }, 'the removed key is not read');
+  writeFileConfig({ panelThreshold: 5 }, file);
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal('allowNonLoopback' in raw, false, 'the next save drops the stale key');
+  assert.equal(raw.maxItems, 20);
 });
 
 test('normalize ignores unknown keys, arrays and null', () => {

@@ -4,12 +4,33 @@
 
 ### 新增
 
-- 右上角面板收起 / 展开。
-- 面板高度可拖拽。
+- 右上角面板收起 / 展开：收起后保留标题、进度条与「已填 x/N」，列表滚动位置不丢。
+- 面板高度可拖拽：顶边手柄，向上变大、向下变小，钳制在 220px 到视口 90%。
 
-### 修复
+### 修复：HTTP 授权与会话隔离
 
-- 修复了一些细节问题
+- 面板路由只接受回环对端（127/8、`::1`、IPv4-mapped 127/8），Host 用同一套归一化判断；移除 `allowNonLoopback`，配置文件里残留该键会被忽略并在启动时告警。
+- `submit` / `cancel` 必须带当前 review id 与会话 id；轮询只在会话匹配时展示 pending。
+- `GET /state?probe=token` 只返回令牌、不再带 pending；`/health` 不再返回 pending id；令牌比较改为常量时间。
+
+### 修复：持久化边界
+
+- `persist` 改为同目录临时文件 + 原子替换：硬链接目标不再被写穿，末级竞态窗口消除；父目录竞态作为 best-effort 边界写明。
+- 拒绝 Windows 保留设备名（`NUL`、`COM1` 等）与 NTFS 备用数据流（`name:stream`）；写后校验目标为非空普通文件，不再把设备写入报告为成功。
+- `..notes` 这类合法目录名、本机 admin share 的 UNC 写法不再被误判越界。
+
+### 修复：HTML 回传
+
+- 令牌 sidecar 写入失败即构建失败（不再生成必然 403 的页面）；build 与 collector 共用同一路径规则（`--out` 目录 → `REVIEW_OUT` → 临时目录），并兼容旧版临时位置。
+- 页面探测改为挑战-应答（nonce + SHA-256 证明），探测不再发送令牌；`/health` 无证明不冒充在线通道。
+- 预检只回显允许的 Origin，删除 `Access-Control-Allow-Origin: *` 与 Private-Network 头。
+- 回退文件改随机名 + 原子替换；CSV/XLSX 公式中和先剥前导空白。
+
+### 修复：批阅契约与 CI
+
+- build 与 collector 共享字段上限，校验 type 合法、id 唯一、标题与答案长度；`MAX_BODY` 提升到 40 MB，容纳上限内的合法提交。
+- 服务端重建保留顺序模式跳步警告，校验 `blocked_by` 指向已出现条目、`assumed_pass` 只用于 confirm。
+- CI 按 OS 固定测试数（Windows 167 / Linux 166），要求 `pass + skipped == tests`、`fail 0`、`cancelled 0`。
 
 ## 1.1.1 — 2026-11-29
 

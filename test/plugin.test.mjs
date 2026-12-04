@@ -612,7 +612,7 @@ test('resending the same items while the panel waits reuses the review instead o
     assert.equal(second.surface_reason, null);
     assert.equal(second.pending, true);
     assert.equal(second.review_id, first.review_id);
-    p.cancel({});
+    p.cancel({ id: first.review_id });
   } finally {
     release();
   }
@@ -688,7 +688,7 @@ test('a live panel returns pending with a review_id when the slice expires', asy
 
     // The review is still on the panel. Submit it, then resume: the verdicts
     // arrive on the resumed call, not lost with the expired slice.
-    panel.submit({ answers: [{ id: '1', selected: ['通过'] }] });
+    panel.submit({ id: first.review_id, answers: [{ id: '1', selected: ['通过'] }] });
     const resumed = await tool.execute({ review_id: first.review_id, wait_ms: 1000 }, exec);
     assert.equal(resumed.pending, false);
     assert.equal(resumed.review_id, first.review_id);
@@ -739,7 +739,7 @@ test('resuming a live review before submit waits another slice instead of failin
     assert.equal(second.review_id, first.review_id);
 
     // A submit completes the review; the next resume collects the verdicts.
-    panel.submit({ answers: [{ id: '1', selected: ['通过'] }] });
+    panel.submit({ id: first.review_id, answers: [{ id: '1', selected: ['通过'] }] });
     const third = await tool.execute({ review_id: first.review_id, wait_ms: 1000 }, exec);
     assert.equal(third.pending, false);
     assert.equal(third.items[0].verdict, '通过');

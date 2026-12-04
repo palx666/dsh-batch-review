@@ -20,7 +20,16 @@ import { makeBatchReviewTool } from './lib/tool.js';
 import { registerSkill } from './lib/skill.js';
 import { BatchReviewPanel } from './lib/panel.js';
 import { registerPrompt } from './lib/prompt.js';
-import { DEFAULTS, LIMITS, configPath, normalize, resolveConfig, writeFileConfig } from './lib/config.js';
+import {
+  DEFAULTS,
+  LIMITS,
+  configPath,
+  normalize,
+  readFileConfigRaw,
+  removedConfigKeys,
+  resolveConfig,
+  writeFileConfig,
+} from './lib/config.js';
 
 /** Services this plugin needs from the host. `webServer` is optional. */
 export const inject = ['tools', 'userQuestions', 'skills'];
@@ -28,11 +37,23 @@ export const inject = ['tools', 'userQuestions', 'skills'];
 export function apply(ctx, rawConfig) {
   /** Defaults < cordis config < settings file; the section mutates this in place. */
   const settingsFile = configPath();
-  const { errors: cordisErrors } = normalize(rawConfig);
+  const { errors: cordisErrors, deprecated } = normalize(rawConfig);
   if (cordisErrors.length > 0) {
     // A typo in the profile patch used to be dropped without a trace: the value
     // silently fell back to the default while the operator believed it applied.
     ctx.logger?.warn?.('dsh-batch-review: cordis config 值非法已忽略：' + cordisErrors.join('；'));
+  }
+  // A removed key must not look active. The panel now serves loopback clients
+  // only, so a leftover `allowNonLoopback` (in the profile or the settings file)
+  // is dropped and called out once at startup.
+  const removedKeys = new Set([
+    ...deprecated,
+    ...removedConfigKeys(readFileConfigRaw(settingsFile)),
+  ]);
+  for (const key of removedKeys) {
+    ctx.logger?.warn?.(
+      `dsh-batch-review: 配置项 ${key} 已移除，面板只服务回环客户端；该项被忽略。`,
+    );
   }
   const config = resolveConfig(rawConfig, settingsFile);
   const panel = new BatchReviewPanel({
@@ -40,10 +61,6 @@ export function apply(ctx, rawConfig) {
     timeoutMs: config.panelTimeoutMs,
     maxBodyBytes: config.maxBodyBytes,
     virtualThreshold: config.virtualThreshold,
-    // Off by default: the panel routes trust only a loopback TCP peer. Set it in
-    // the settings file (or the cordis config) only when the web server is bound
-    // to a network card and the browser reaches it by that address.
-    allowNonLoopback: config.allowNonLoopback,
     // The Settings → left-nav ［批阅面板］ section reads and writes these through
     // GET/POST /config.
     settings: {
@@ -72,7 +89,6 @@ export function apply(ctx, rawConfig) {
         panel.timeoutMs = config.panelTimeoutMs;
         panel.maxBodyBytes = config.maxBodyBytes;
         panel.virtualThreshold = config.virtualThreshold;
-        panel.allowNonLoopback = config.allowNonLoopback === true;
         return { ...config };
       },
     },

@@ -106,10 +106,11 @@ description: Use whenever the user owes a decision — anything where they must 
 
 ```sh
 python scripts/build_review.py --data items.json --out review/<slug>.html
-python scripts/collect_server.py
+# 把 build 打印的 TOKEN_FILE 传给收集器（或让 REVIEW_OUT 与页面同目录）
+REVIEW_TOKEN_FILE=review/review-l2-token python scripts/collect_server.py
 ```
 
-告诉用户用浏览器打开；提交失败就用［复制结果］把 JSON 贴回。
+告诉用户用浏览器打开；提交失败就用［复制结果］把 JSON 贴回。回传通道用挑战-应答验证（探测不带令牌），提交前会再复验一次；页面**不会盲提交**：状态栏出现「未验证」/「校验失败」或「浏览器不支持校验」时，让用户启动 collect_server.py 或改用［复制结果］。
 
 > 详细的生命周期警告、回传协议、结果契约、xlsx/csv 导出见
 > [references/html-fallback.md](references/html-fallback.md)，需要排错时再读。

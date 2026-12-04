@@ -26,7 +26,17 @@ JSON 结构:
 输出策略:
     1. 先写 --out（默认 review/<slug>.<ext>，相对当前目录）；
     2. 写不了（沙箱常见：子进程无工作区写权限）才回退到系统临时目录，
-       并在 stderr 打印 WARNING —— 临时目录会被 DSH 重启清空，不能当持久文件用。
+       并在 stderr 打印 WARNING —— 临时目录会被 DSH 重启清空，不能当持久文件用；
+    3. HTML 的令牌 sidecar 是提交的必要条件：写在 --out 同目录（review-l2-token），
+       写不进去就整体失败——绝不生成“能打开、但提交必然 403”的页面（审计 N5）。
+       另把同一令牌镜像到旧版默认位置 <temp>/review-l2-token，兼容 SKILL.md 里
+       裸跑 collect_server.py 的默认路径；启动时也可以直接
+       REVIEW_TOKEN_FILE=<build 打印的 TOKEN_FILE> 锁定规范位置（审计 L8）。
+
+字段校验:
+    与 collect_server.py 共用同一组上限（MAX_ITEMS / MAX_TITLE / MAX_ANSWER / MAX_NOTE），
+    id 必须是唯一整数，type 必须是 confirm/choice/bool/scale/text。超限在 build 阶段
+    直接失败并指明第几条，避免“页面能填、提交 400”。
 """
 import argparse
 import csv
@@ -46,6 +56,18 @@ for _stream in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, "..", "assets", "review.html")
 
+# ---------------------------------------------------------------------------
+# 字段契约（唯一来源）：collect_server.py 直接 import 这里的常量，两端不各写一份，
+# 否则页面能填出来、服务端却 400（审计 N9）。
+# ---------------------------------------------------------------------------
+MAX_ITEMS = 1000
+MAX_TITLE = 300
+MAX_SLUG = 120
+MAX_ANSWER = 4000
+MAX_NOTE = 4000
+MAX_GENERATED = 64
+ITEM_TYPES = {"confirm", "choice", "bool", "scale", "text"}
+
 
 def js_json(obj):
     """序列化成能安全内联进 <script> 的 JS 字面量。
@@ -62,9 +84,28 @@ def js_json(obj):
                 .replace("</", "<\\/"))
 
 
+def item_title(item):
+    """与页面 titleOf() / render_csv() / render_xlsx() 同一口径的标题文本。"""
+    return str(item.get("label") or item.get("op") or ("第 %s 条" % item["id"]))
+
+
 def validate_items(data):
-    """id 契约：必须是真正的整数（不含 bool），否则报错退出并指明是哪一条。"""
-    for idx, it in enumerate(data["items"], 1):
+    """结构校验：条目数/标题/字段长度、id 整数且唯一、type 合法。
+
+    这些输入即使能渲染成页面，提交时也会被 collect_server 400；所以在 build
+    阶段就失败，并指明是第几条，而不是让用户填完才丢数据（审计 L1 / N9）。
+    """
+    items = data["items"]
+    if len(items) > MAX_ITEMS:
+        raise SystemExit("items 过多（%d > %d）" % (len(items), MAX_ITEMS))
+    title = data.get("title")
+    if title is not None:
+        if not isinstance(title, str):
+            raise SystemExit("title 必须是字符串（收到 %s）" % type(title).__name__)
+        if len(title) > MAX_TITLE:
+            raise SystemExit("title 超长（%d > %d）" % (len(title), MAX_TITLE))
+    seen = set()
+    for idx, it in enumerate(items, 1):
         if not isinstance(it, dict):
             raise SystemExit("items[%d] 不是对象（%s）" % (idx, type(it).__name__))
         if "id" not in it:
@@ -75,6 +116,30 @@ def validate_items(data):
                 "items[%d] 的 id 必须是整数（收到 %s: %r）"
                 % (idx, type(item_id).__name__, item_id)
             )
+        if item_id in seen:
+            raise SystemExit(
+                "items[%d] 的 id 与前面的条目重复（%r）" % (idx, item_id))
+        seen.add(item_id)
+        item_type = it.get("type", "confirm")
+        if item_type not in ITEM_TYPES:
+            raise SystemExit(
+                "items[%d] 的 type 不受支持（收到 %r；允许 %s）"
+                % (idx, item_type, ", ".join(sorted(ITEM_TYPES))))
+        heading = item_title(it)
+        if len(heading) > MAX_TITLE:
+            raise SystemExit(
+                "items[%d] 的标题超长（%d > %d）；collect_server 会拒绝整单"
+                % (idx, len(heading), MAX_TITLE))
+        for field, limit in (("answer", MAX_ANSWER), ("note", MAX_NOTE)):
+            value = it.get(field)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise SystemExit("items[%d] 的 %s 必须是字符串" % (idx, field))
+            if len(value) > limit:
+                raise SystemExit(
+                    "items[%d] 的 %s 超长（%d > %d）"
+                    % (idx, field, len(value), limit))
 
 
 TOKEN_FILE_ENV = "REVIEW_TOKEN_FILE"
@@ -82,19 +147,54 @@ DEFAULT_TOKEN_NAME = "review-l2-token"
 FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 
-def token_file_path(env=None):
-    """回传令牌 sidecar 的路径。
+def token_file_path(env=None, out=""):
+    """回传令牌 sidecar 的路径（build 与 collect_server 共用这一份实现）。
 
-    显式 REVIEW_TOKEN_FILE 优先；否则跟 REVIEW_OUT 同目录（默认系统 temp），
-    collect_server.py 用同一规则找它。
+    优先级（审计 L8，全项目唯一口径）:
+        1. REVIEW_TOKEN_FILE 显式指定；
+        2. build 侧 --out 所在目录；
+        3. REVIEW_OUT 所在目录；
+        4. 系统临时目录。
+
+    collect_server 没有 --out，只能走到 3/4；所以启动它时要么
+    REVIEW_TOKEN_FILE=<build 打印的 TOKEN_FILE>，要么让 REVIEW_OUT 与 --out 同目录，
+    否则两边会解析出不同的 review-l2-token。
+
+    并发 build：sidecar 名固定，后写用 os.replace 原子覆盖先写（token_file_paths()
+    里的兼容镜像同理）。build 先生成令牌、再写页面，所以页面存在时它的令牌至少
+    落地过；两个 build 交叉时旧页面可能拿到新令牌 → 提交 403，但不会把 A 的答案
+    静默记到 B 的批阅上（令牌只有一份，不存在“错绑成成功”）。
     """
     env = os.environ if env is None else env
     explicit = env.get(TOKEN_FILE_ENV)
     if explicit:
         return os.path.abspath(explicit)
-    out = env.get("REVIEW_OUT")
-    folder = os.path.dirname(os.path.abspath(out)) if out else tempfile.gettempdir()
-    return os.path.join(folder, DEFAULT_TOKEN_NAME)
+    if out:
+        return os.path.join(os.path.dirname(os.path.abspath(out)), DEFAULT_TOKEN_NAME)
+    review_out = env.get("REVIEW_OUT")
+    if review_out:
+        folder = os.path.dirname(os.path.abspath(review_out))
+        return os.path.join(folder, DEFAULT_TOKEN_NAME)
+    return os.path.join(tempfile.gettempdir(), DEFAULT_TOKEN_NAME)
+
+
+def token_file_paths(env=None, out=""):
+    """build 实际要写的 sidecar 位置：第一项是规范位置，第二项是旧版兼容镜像。
+
+    规范位置见 token_file_path()。额外镜像到 <temp>/review-l2-token 是兼容：
+    旧版 build 一直写那里，SKILL.md 里裸跑 "python scripts/collect_server.py"
+    的默认读取路径也是它；只写 --out 目录会让升级后的默认流程 403 丢答案。
+    两处写同一个令牌；REVIEW_TOKEN_FILE 显式指定时只写那一处。
+    并发 build 下两处都是“后写覆盖”，旧页面可能拿到新令牌 → 403，不会静默错绑。
+    """
+    env = os.environ if env is None else env
+    primary = token_file_path(env, out=out)
+    paths = [primary]
+    if not env.get(TOKEN_FILE_ENV):
+        legacy = os.path.join(tempfile.gettempdir(), DEFAULT_TOKEN_NAME)
+        if os.path.normcase(legacy) != os.path.normcase(primary):
+            paths.append(legacy)
+    return paths
 
 
 def new_token():
@@ -123,14 +223,27 @@ def write_token_file(path, token):
     return path
 
 
+FORMULA_LEADING = " \t\r\n\x00"
+
+
+def formula_like(text):
+    """是否公式注入候选：先剥掉开头的空白/控制符，再看首字符。
+
+    直接 \" =SUM(...)\" 这种前导空白在 Excel 导入时会被 trim 掉，只判 text[:1]
+    会漏掉；CSV 与 XLSX（openpyxl 的 data_type）两条路径共用这一个判断（审计 N8）。
+    """
+    return str(text).lstrip(FORMULA_LEADING)[:1] in FORMULA_PREFIXES
+
+
 def safe_cell(value):
     """中和以 = + - @ 开头的单元格，避免 CSV/Excel 公式注入。
 
-    CSV 没有“单元格类型”，只能加单引号前缀让表格软件按文本处理。
+    CSV 没有“单元格类型”，只能加单引号前缀让表格软件按文本处理；前缀加在
+    lstrip 之后的文本上，空白字符无法绕过。
     """
     text = "" if value is None else str(value)
-    if text[:1] in FORMULA_PREFIXES:
-        return "'" + text
+    if formula_like(text):
+        return "'" + text.lstrip(FORMULA_LEADING)
     return text
 
 
@@ -146,7 +259,7 @@ def render_csv(data):
     w = csv.writer(buf)
     w.writerow(["id", "type", "标题", "预期/说明", "状态(通过/不通过/待定/跳过)", "备注"])
     for it in data["items"]:
-        title = it.get("label") or it.get("op") or ("第 %s 条" % it["id"])
+        title = item_title(it)
         sub = it.get("expect") or it.get("boolDesc") or ""
         w.writerow([it["id"], safe_cell(it.get("type", "confirm")), safe_cell(title), safe_cell(sub), "", ""])
     return buf.getvalue()
@@ -172,14 +285,15 @@ def render_xlsx(data, out_path):
     for cell in ws[1]:
         cell.font = Font(bold=True)
     for it in data["items"]:
-        title = it.get("label") or it.get("op") or ("第 %s 条" % it["id"])
+        title = item_title(it)
         sub = it.get("expect") or it.get("boolDesc") or ""
         ws.append([it["id"], it.get("type", "confirm"), title, sub, "", ""])
     # openpyxl 会把 "=" 开头的字符串当公式写进去；显式标成文本（data_type="s"），
-    # 保存后读回来仍是字面量。+ - @ 目前 openpyxl 按文本写，一并加固。
+    # 保存后读回来仍是字面量。+ - @ 以及前导空白/控制符后的前缀同样按文本处理，
+    # 与 CSV 的 safe_cell() 共用 formula_like()（审计 N8）。
     for row in ws.iter_rows(min_row=2, max_row=ws.max_row, min_col=1, max_col=4):
         for cell in row:
-            if isinstance(cell.value, str) and cell.value[:1] in FORMULA_PREFIXES:
+            if isinstance(cell.value, str) and formula_like(cell.value):
                 cell.data_type = "s"
 
     dropdown = DataValidation(type="list", formula1='"%s"' % STATUS_CHOICES, allow_blank=True)
@@ -195,19 +309,49 @@ def render_xlsx(data, out_path):
     return out_path
 
 
+def _atomic_write_text(target, body, encoding):
+    """同目录临时文件 + os.replace：不会写穿预置的硬链接/符号链接（审计 N8）。"""
+    folder = os.path.dirname(os.path.abspath(target)) or "."
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".review-out-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline="") as f:
+            f.write(body)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def _fallback_target(slug, ext):
+    """临时目录里的随机名（mkstemp 占位），不再用固定的 review-<slug>.<ext>。
+
+    固定名可以被预置硬链接/符号链接，open(w) 会写穿到目标文件；随机名 +
+    _atomic_write_text 的 os.replace 两层都堵住了这条路（审计 N8）。
+    """
+    folder = tempfile.gettempdir()
+    os.makedirs(folder, exist_ok=True)
+    fd, path = tempfile.mkstemp(
+        prefix="review-%s-" % slug, suffix="." + ext, dir=folder)
+    os.close(fd)
+    return path
+
+
 def write_text(body, out_path, slug, ext, encoding="utf-8"):
     attempts = []
     if out_path:
         attempts.append(os.path.abspath(out_path))
-    attempts.append(os.path.join(tempfile.gettempdir(), "review-%s.%s" % (slug, ext)))
+    attempts.append(None)  # None = 临时目录随机名，失败时才创建
     last = None
     for idx, target in enumerate(attempts):
         try:
-            folder = os.path.dirname(target)
-            if folder:
-                os.makedirs(folder, exist_ok=True)
-            with open(target, "w", encoding=encoding, newline="") as f:
-                f.write(body)
+            if target is None:
+                target = _fallback_target(slug, ext)
+            _atomic_write_text(target, body, encoding)
             if idx > 0:
                 sys.stderr.write(
                     "WARNING: 无法写入 %s（%r）\n"
@@ -256,24 +400,33 @@ def main():
     else:
         out = args.out or os.path.join("review", slug + ".html")
         token = new_token()
-        html = render_html(data, token)
-        body = html.replace("/*__REVIEW_PATH__*/", js_json(os.path.abspath(out)))
+        body = render_html(data, token).replace(
+            "/*__REVIEW_PATH__*/", js_json(os.path.abspath(out)))
+        tok_paths = token_file_paths(out=out)
+        tok_path = tok_paths[0]
+        # 顺序不能反：先落 sidecar、再落页面。令牌写不进去就整体失败——
+        # 否则页面能打开、提交却 403，用户填的答案会丢（审计 N5）。
+        for path in tok_paths:
+            try:
+                write_token_file(path, token)
+            except Exception as exc:
+                sys.stderr.write(
+                    "ERROR: 回传令牌文件写入失败：%s\n"
+                    "ERROR:   %r\n"
+                    "ERROR: 未生成页面（生成出来也提交不了）。\n"
+                    "ERROR: 请把 --out 指到可写目录，或设 REVIEW_TOKEN_FILE=<可写路径>。\n"
+                    % (path, exc))
+                sys.stderr.flush()
+                raise SystemExit(1)
         final = write_text(body, out, slug, "html")
-        try:
-            tok_path = write_token_file(token_file_path(), token)
-        except Exception as exc:
-            sys.stderr.write(
-                "WARNING: 回传令牌文件写入失败（%r）\n"
-                "WARNING: collect_server.py 将无法启动；可用 REVIEW_TOKEN=<页面里的 const REVIEW_TOKEN> 手动指定。\n"
-                % (exc,))
-            sys.stderr.flush()
-        else:
-            print("TOKEN_FILE:", tok_path)
+        print("TOKEN_FILE:", tok_path)
 
     print("OUT:", final)
     print("ITEMS:", len(data["items"]))
     if args.format == "html":
         print("NEXT: 告诉用户用“在应用中打开”在浏览器里填；提交失败可用“复制结果”粘回。")
+        print("NEXT: 启动 collect_server.py 时设 REVIEW_TOKEN_FILE=%s（或让 REVIEW_OUT 与该目录一致），"
+              "否则 collector 找不到令牌。" % tok_path)
     elif args.format in ("xlsx", "csv"):
         print("NEXT: 用户在“状态”列下拉选 通过/不通过/待定/跳过，填完把文件发回；免逐条点选。")
 

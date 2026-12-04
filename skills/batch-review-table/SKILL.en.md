@@ -177,11 +177,15 @@ Use the HTML page instead of forcing the card when any of these holds:
 
 ```sh
 python scripts/build_review.py --data items.json --out review/<slug>.html
-python scripts/collect_server.py
+# pass the TOKEN_FILE printed by build to the collector
+REVIEW_TOKEN_FILE=review/review-l2-token python scripts/collect_server.py
 ```
 
 Tell the user to open it in a browser; if submitting fails, use "copy result" and
-paste the JSON back.
+paste the JSON back. The return channel is verified with a nonce challenge (the probe
+never sends the token) and re-verified right before submit; the page never
+blind-submits — if the status line reports an unverified, failed or unsupported
+channel, start collect_server.py or use "copy result" instead.
 
 > Lifecycle warnings, the return protocol, the result contract and the xlsx/csv export are
 > documented in [references/html-fallback.md](references/html-fallback.md); read

@@ -166,7 +166,7 @@
       <span class="stepnav" id="stepnav"></span>
       <label class="chk"><input type="checkbox" id="onlyOpen"> 只看未完成</label>
       <button class="btn" id="btnAllPass" type="button">全部通过</button>
-      <button class="btn primary" id="btnSubmit" type="button">提交给我</button>
+      <button class="btn primary" id="btnSubmit" type="button">提交</button>
       <span id="chanStatus" class="chan"></span>
       <button class="btn" id="btnCopy" type="button">复制结果</button>
       <button class="btn" id="btnJson" type="button">下载 JSON</button>
@@ -177,7 +177,7 @@
   <main class="list" id="list"></main>
 
   <footer class="ft">
-    <p>“复制结果”只导出<strong>已填写</strong>的条目 —— 没填的不代表通过。刷新前先点“复制结果”或“提交给我”带走。</p>
+    <p>“复制结果”只导出<strong>已填写</strong>的条目 —— 没填的不代表通过。刷新前先点“复制结果”或“提交”带走。</p>
     <p>顺序模式：点条目可展开任意一条；填完自动跳到下一条；某条不通过时会问要不要把后面未执行的条目标成“被阻塞”。独立模式没有这个询问。</p>
   </footer>
 </div>
@@ -260,7 +260,7 @@ function normalize(raw){
       assumed: !!v.assumed
     };
   });
-  if(typeof raw.focus === "number") base.focus = raw.focus;
+  if(typeof raw.focus === "number" && DATA.items.some(function(it){ return it.id === raw.focus; })) base.focus = raw.focus;
   return base;
 }
 function loadFromLS(){
@@ -477,7 +477,7 @@ function renderList(){
   const html = DATA.items
     .filter(function(it){ return !state.onlyOpen || !isDone(it.id); })
     .map(itemHTML).join("");
-  $("list").innerHTML = html || '<p style="color:var(--muted)">全部填完了 🎉 点“复制结果”或“提交给我”。</p>';
+  $("list").innerHTML = html || '<p style="color:var(--muted)">全部填完了 🎉 点“复制结果”或“提交”。</p>';
   if(state.mode === "sequential" && state.focus !== null && state._scroll){
     const el = $("list").querySelector('.item[data-id="' + state.focus + '"]');
     if(el) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -674,6 +674,10 @@ function reportPayload(){
     title: DATA.title || "",
     id: DATA.id,
     mode: state.mode,
+    // 顺序模式下用户停在哪一条；collect_server 据此在重建报告里保留“跳步警告”（N9）。
+    // 重建页面后 localStorage 里可能残留旧 id，发给服务端前先过滤，避免整单 400。
+    focus: (typeof state.focus === "number" && DATA.items.some(function(it){ return it.id === state.focus; })
+      ? state.focus : null),
     generated_at: new Date().toISOString(),
     items: DATA.items.map(function(it){
       const s = state.items[it.id];
@@ -743,8 +747,16 @@ function downloadJson(){
   toast("已下载 " + (DATA.id || "review") + ".result.json");
 }
 
-/* ---------- L2 channel ---------- */
+/* ---------- L2 channel ----------
+   通道验证用挑战-应答（L3）：探测只发随机 nonce，服务端回 SHA-256(token+nonce)
+   的 proof，页面本地算同一 proof 并比对。抢占端口的进程看得到 nonce，但拿不到
+   令牌，伪造不了 proof；令牌只在 POST /submit 时发送。
+   浏览器没有 crypto.subtle（非安全上下文）时不做任何提交，只提示用“复制结果”。
+   没有任何端口通过校验时不提交（不按端口顺序猜）；提交前还会对已验证端口
+   再挑战一次，复验失败按“未验证”处理，缩小验证后换手窗口。
+*/
 let chanPort = null;
+let chanUnsupported = false;
 let chanTimer = null;
 let graceTimer = null;
 let hasSubmitted = false;
@@ -756,12 +768,57 @@ function setChanStatus(text, ok){
   el.textContent = text;
   el.style.color = ok ? "var(--pass)" : "var(--muted)";
 }
+function verifySupported(){
+  return !!(window.crypto && window.crypto.getRandomValues && window.crypto.subtle
+    && window.crypto.subtle.digest && window.TextEncoder);
+}
+function randomNonce(){
+  const buf = new Uint8Array(16);
+  window.crypto.getRandomValues(buf);
+  let s = "";
+  for(let i = 0; i < buf.length; i++){ s += (buf[i] < 16 ? "0" : "") + buf[i].toString(16); }
+  return s;
+}
+function hexOf(buffer){
+  const bytes = new Uint8Array(buffer);
+  let s = "";
+  for(let i = 0; i < bytes.length; i++){ s += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16); }
+  return s;
+}
+function sameProof(a, b){
+  if(typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for(let i = 0; i < a.length; i++){ diff |= a.charCodeAt(i) ^ b.charCodeAt(i); }
+  return diff === 0;
+}
+async function proofFor(nonce){
+  const digest = await window.crypto.subtle.digest(
+    "SHA-256", new window.TextEncoder().encode(REVIEW_TOKEN + nonce));
+  return hexOf(digest);
+}
+async function verifyPort(port, nonce){
+  // 每个端口一次新 nonce 的挑战；探测请求不带令牌（L3）。
+  const r = await fetch(submitUrl(port, "/health?nonce=" + nonce), { cache: "no-store" });
+  if(!r.ok) return false;
+  let receipt = null;
+  try{ receipt = await r.json(); }catch(e){ return false; }
+  if(!receipt || typeof receipt.proof !== "string") return false;
+  return sameProof(receipt.proof, await proofFor(nonce));
+}
 async function probeChannel(){
+  chanUnsupported = false;
+  if(!verifySupported()){
+    chanUnsupported = true;
+    chanPort = null;
+    setChanStatus("回传通道：离线（浏览器不支持校验，请用『复制结果』回传）", false);
+    return null;
+  }
   for(let i = 0; i < SUBMIT_PORTS.length; i++){
     const port = SUBMIT_PORTS[i];
     try{
-      const r = await fetch(submitUrl(port, "/health"), { cache: "no-store" });
-      if(r.ok){ chanPort = port; return port; }
+      // 每个端口都用新 nonce 挑战并校验 proof（不发送令牌）。
+      const nonce = randomNonce();
+      if(await verifyPort(port, nonce)){ chanPort = port; return port; }
     }catch(e){}
   }
   chanPort = null;
@@ -774,39 +831,68 @@ function scheduleReconnect(){
     if(p){
       clearInterval(chanTimer);
       chanTimer = null;
-      setChanStatus("回传通道：在线", true);
+      setChanStatus("回传通道：在线（已校验）", true);
+    } else if(chanUnsupported){
+      clearInterval(chanTimer);
+      chanTimer = null;
+    } else {
+      setChanStatus("回传通道：未验证（自动重试中…）", false);
     }
   }, 5000);
 }
 async function submitReport(){
   const payload = reportPayload();
   const btn = $("btnSubmit");
+
+  if(!verifySupported()){
+    // 无法验证通道时绝不提交：拿不到 proof 就排除不了端口被抢占。
+    chanUnsupported = true;
+    setChanStatus("回传通道：离线（浏览器不支持校验，请用『复制结果』回传）", false);
+    showCopyPanel(buildReport());
+    toast("浏览器不支持通道校验，已生成可复制结果");
+    return;
+  }
+
   btn.disabled = true;
+  btn.textContent = "校验中…";
+
+  // 只允许向“刚刚重新挑战成功”的端口提交；不复验成功就不提交。
+  if(chanPort === null){
+    btn.disabled = false;
+    btn.textContent = "提交";
+    setChanStatus("回传通道：未验证", false);
+    toast("未找到可验证的回传通道：请启动 collect_server.py，或用『复制结果』回传");
+    showCopyPanel(buildReport());
+    scheduleReconnect();
+    return;
+  }
+  let stillVerified = false;
+  try{ stillVerified = await verifyPort(chanPort, randomNonce()); }catch(e){ stillVerified = false; }
+  if(!stillVerified){
+    chanPort = null;
+    btn.disabled = false;
+    btn.textContent = "提交";
+    setChanStatus("回传通道：校验失败", false);
+    toast("未找到可验证的回传通道：请启动 collect_server.py，或用『复制结果』回传");
+    showCopyPanel(buildReport());
+    scheduleReconnect();
+    return;
+  }
+
   btn.textContent = "提交中…";
-
-  const order = chanPort
-    ? [chanPort].concat(SUBMIT_PORTS.filter(function(p){ return p !== chanPort; }))
-    : SUBMIT_PORTS.slice();
-
+  const target = chanPort;  // 复验通过的端口；不向其它端口提交。
   let httpErr = null;
-  for(let i = 0; i < order.length; i++){
-    try{
-      const r = await fetch(submitUrl(order[i], "/submit"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Review-Token": REVIEW_TOKEN },
-        body: JSON.stringify(payload)
-      });
-      if(!r.ok){
-        httpErr = (r.status === 403)
-          ? "HTTP 403（令牌不匹配：页面与回传服务的令牌不同，或页面是旧版生成的）"
-          : "HTTP " + r.status;
-        continue;
-      }
+  try{
+    const r = await fetch(submitUrl(target, "/submit"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Review-Token": REVIEW_TOKEN },
+      body: JSON.stringify(payload)
+    });
+    if(r.ok){
       let receipt = null;
       try{ receipt = await r.json(); }catch(e){}
       const n = (receipt && typeof receipt.received === "number") ? receipt.received : null;
       hasSubmitted = true;
-      chanPort = order[i];
       btn.disabled = false;
       btn.textContent = "重新提交";
       setChanStatus("已提交" + (n !== null ? "（" + n + " 条）" : "") + " · 10 秒内可再交", true);
@@ -816,11 +902,14 @@ async function submitReport(){
         setChanStatus("已交给 agent，这个页面可以关掉了", true);
       }, 10000);
       return;
-    }catch(e){}
-  }
+    }
+    httpErr = (r.status === 403)
+      ? "HTTP 403（令牌不匹配：页面与回传服务的令牌不同，或页面是旧版生成的）"
+      : "HTTP " + r.status;
+  }catch(e){}
 
   btn.disabled = false;
-  btn.textContent = "提交给我";
+  btn.textContent = "提交";
   if(httpErr){
     setChanStatus("服务出错：" + httpErr, false);
     toast("服务返回 " + httpErr + "，改用“复制结果”");
@@ -916,8 +1005,12 @@ $("btnAllPass").addEventListener("click", function(){
 
 $("btnSubmit").addEventListener("click", submitReport);
 probeChannel().then(function(p){
-  if(p){ setChanStatus("回传通道：在线", true); }
-  else { setChanStatus("回传通道：未发现服务，自动重试中…", false); scheduleReconnect(); }
+  if(p){ setChanStatus("回传通道：在线（已校验）", true); }
+  else if(chanUnsupported){ /* probeChannel 已写明“浏览器不支持校验” */ }
+  else {
+    setChanStatus("回传通道：未验证（未发现可校验的服务，自动重试中…）", false);
+    scheduleReconnect();
+  }
 });
 $("btnCopy").addEventListener("click", copyReport);
 $("btnJson").addEventListener("click", downloadJson);

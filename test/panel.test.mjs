@@ -67,8 +67,9 @@ test('state exposes the waiting review and no resolver', () => {
 
 test('submit settles the waiting review with the answers', async () => {
   const p = panel();
-  const { promise } = p.begin({ title: 'T', items: [] });
+  const { id, promise } = p.begin({ title: 'T', items: [] });
   const received = p.submit({
+    id,
     answers: [
       { id: '1', selected: ['通过'], custom: ' ok ' },
       { id: '2', selected: [] },
@@ -86,27 +87,27 @@ test('submit settles the waiting review with the answers', async () => {
 
 test('submit rejects a mismatched review id', () => {
   const p = panel();
-  const { promise } = p.begin({ title: 'T', items: [] });
+  const { id, promise } = p.begin({ title: 'T', items: [] });
   promise.catch(() => {});
   assert.throws(() => p.submit({ id: 'other', answers: [] }), /不匹配/);
   assert.ok(p.state().pending !== null, 'the review is still waiting');
-  p.cancel({});
+  p.cancel({ id });
 });
 
 test('cancel ends the review with CANCELLED', async () => {
   const p = panel();
-  const { promise } = p.begin({ title: 'T', items: [] });
-  assert.deepEqual(p.cancel({ reason: 'dismissed' }), { cancelled: true });
+  const { id, promise } = p.begin({ title: 'T', items: [] });
+  assert.deepEqual(p.cancel({ id, reason: 'dismissed' }), { cancelled: true });
   await assert.rejects(promise, (error) => error.code === 'CANCELLED');
   assert.equal(p.state().pending, null);
 });
 
 test('a second concurrent review is refused', () => {
   const p = panel();
-  const { promise } = p.begin({ title: 'T', items: [] });
+  const { id, promise } = p.begin({ title: 'T', items: [] });
   promise.catch(() => {});
   assert.throws(() => p.begin({ title: 'U', items: [] }), (error) => error.code === 'BUSY');
-  p.cancel({});
+  p.cancel({ id });
 });
 
 test('a resent review reuses the live one instead of BUSY', () => {
@@ -119,7 +120,7 @@ test('a resent review reuses the live one instead of BUSY', () => {
 
   assert.equal(again.id, first.id, 'the same review is handed back');
   assert.equal(p.state().pending.id, first.id);
-  p.cancel({});
+  p.cancel({ id: first.id });
 });
 
 test('a genuinely different review is still refused with BUSY', () => {
@@ -130,7 +131,7 @@ test('a genuinely different review is still refused with BUSY', () => {
     () => p.begin({ title: 'T', items: [{ id: 2, question: 'R' }] }),
     (error) => error.code === 'BUSY',
   );
-  p.cancel({});
+  p.cancel({ id: first.id });
 });
 
 test('a pending review is shown only to the session that asked for it', () => {
@@ -142,9 +143,12 @@ test('a pending review is shown only to the session that asked for it', () => {
   assert.equal(p.state('sess-a').pending.session_id, 'sess-a');
   // Another session — or another workspace, which is another session — sees nothing.
   assert.equal(p.state('sess-b').pending, null);
-  // A poller that reports no session (an older client) still sees it.
-  assert.equal(p.state(null).pending.id, id);
-  p.cancel({});
+  // A poller that reports no session cannot prove it owns the review: it stays
+  // hidden instead of being handed to every session.
+  assert.equal(p.state(null).pending, null);
+  assert.equal(p.state('').pending, null);
+  assert.equal(p.state(undefined).pending, null);
+  p.cancel({ id, session: 'sess-a' });
 });
 
 test('a review started without a session id stays visible everywhere', () => {
@@ -153,7 +157,81 @@ test('a review started without a session id stays visible everywhere', () => {
   promise.catch(() => {});
   assert.equal(p.state('sess-a').pending.id, id);
   assert.equal(p.state('sess-b').pending.id, id);
-  p.cancel({});
+  p.cancel({ id });
+});
+
+test('a resend must name the same session as the live review', () => {
+  const p = panel();
+  const items = [{ id: 1, question: 'Q' }];
+  const live = p.begin({ title: 'T', items, sessionId: 'sess-a' });
+  live.promise.catch(() => {});
+  // Another session, and a caller that names no session, are not the owner.
+  assert.throws(() => p.begin({ title: 'T', items, sessionId: 'sess-b' }),
+    (error) => error.code === 'BUSY');
+  assert.throws(() => p.begin({ title: 'T', items }),
+    (error) => error.code === 'BUSY');
+  assert.equal(p.begin({ title: 'T', items, sessionId: 'sess-a' }).id, live.id);
+  p.cancel({ id: live.id, session: 'sess-a' });
+
+  // The reverse: a session-less review is not adopted by a session that names one.
+  const q = panel();
+  const loose = q.begin({ title: 'T', items });
+  loose.promise.catch(() => {});
+  assert.throws(() => q.begin({ title: 'T', items, sessionId: 'sess-a' }),
+    (error) => error.code === 'BUSY');
+  q.cancel({ id: loose.id });
+});
+
+test('submit for a session-pinned review needs the matching id and session', () => {
+  const p = panel({ timeoutMs: 5000 });
+  const { id, promise } = p.begin({ title: 'T', items: [], sessionId: 'sess-a' });
+  promise.catch(() => {});
+
+  assert.throws(() => p.submit({ answers: [] }), (error) => error.code === 'BAD_ID');
+  assert.throws(() => p.submit({ id: 'br-other', session: 'sess-a', answers: [] }),
+    (error) => error.code === 'BAD_ID');
+  for (const session of [undefined, null, '', 7, ['sess-a']]) {
+    const payload = { id, answers: [] };
+    if (session !== undefined) payload.session = session;
+    assert.throws(() => p.submit(payload), (error) => error.code === 'SESSION_MISMATCH',
+      String(session));
+  }
+  assert.throws(() => p.submit({ id, session: 'sess-b', answers: [] }),
+    (error) => error.code === 'SESSION_MISMATCH');
+  assert.deepEqual(p.submit({ id, session: 'sess-a', answers: [] }), { received: 0 });
+});
+
+test('cancel for a session-pinned review needs the matching id and session', () => {
+  const p = panel({ timeoutMs: 5000 });
+  const { id, promise } = p.begin({ title: 'T', items: [], sessionId: 'sess-a' });
+  promise.catch(() => {});
+
+  assert.throws(() => p.cancel({}), (error) => error.code === 'BAD_ID');
+  assert.throws(() => p.cancel({ id: 'br-other', session: 'sess-a' }),
+    (error) => error.code === 'BAD_ID');
+  assert.throws(() => p.cancel({ id }), (error) => error.code === 'SESSION_MISMATCH');
+  assert.throws(() => p.cancel({ id, session: 'sess-b' }),
+    (error) => error.code === 'SESSION_MISMATCH');
+  assert.deepEqual(p.cancel({ id, session: 'sess-a' }), { cancelled: true });
+  assert.equal(p.state('sess-a').pending, null);
+});
+
+test('a session-less review still requires an id to submit directly', () => {
+  const p = panel({ timeoutMs: 5000 });
+  const { id, promise } = p.begin({ title: 'T', items: [] });
+  promise.catch(() => {});
+  assert.throws(() => p.submit({ answers: [] }), (error) => error.code === 'BAD_ID');
+  assert.ok(p.state().pending !== null, 'the review is still waiting');
+  p.cancel({ id });
+});
+
+test('a session-less review still requires an id to cancel directly', () => {
+  const p = panel({ timeoutMs: 5000 });
+  const { id, promise } = p.begin({ title: 'T', items: [] });
+  promise.catch(() => {});
+  assert.throws(() => p.cancel({}), (error) => error.code === 'BAD_ID');
+  assert.ok(p.state().pending !== null, 'the review is still waiting');
+  p.cancel({ id });
 });
 
 test('a review without an answer times out', async () => {
@@ -214,11 +292,14 @@ test('a POST with a stale token is refused', async () => {
 
 test('a same-origin POST with the token and no Origin is accepted', async () => {
   const p = panel({ token: 'current' });
-  const { promise } = p.begin({ title: 'T', items: [] });
+  const { id, promise } = p.begin({ title: 'T', items: [] });
   const submit = p.routes().find((route) => route.path === ROUTE_BASE + '/submit');
   const response = fakeResponse();
   await submit.handler(
-    fakePost({ host: '127.0.0.1:9', 'x-batch-review-token': 'current' }, '{"answers":[]}'),
+    fakePost(
+      { host: '127.0.0.1:9', 'x-batch-review-token': 'current' },
+      JSON.stringify({ id, answers: [] }),
+    ),
     response,
   );
   assert.equal(response.status, 200);
@@ -242,14 +323,14 @@ test('aborting the tool call no longer destroys the waiting review', async () =>
   // still settles the same promise.
   assert.notEqual(p.peek(id), null, 'the review survives an aborted call');
   assert.equal(p.state().pending.id, id);
-  p.submit({ answers: [] });
+  p.submit({ id, answers: [] });
   assert.deepEqual(await promise, { answers: [] });
 });
 
 test('a settled review stays queryable by id for a later resume', async () => {
   const p = panel({ timeoutMs: 5000 });
   const { id, promise } = p.begin({ title: 'T', items: [] });
-  p.submit({ answers: [{ id: '1', selected: ['通过'] }] });
+  p.submit({ id, answers: [{ id: '1', selected: ['通过'] }] });
   await promise;
   assert.deepEqual(p.recentAnswer(id), { answers: [{ id: '1', selected: ['通过'] }] });
   assert.equal(p.recent(id).settled, true);
@@ -353,11 +434,11 @@ test('the config route rejects a method it does not serve', async () => {
 
 test('cancel rejects a mismatched review id', () => {
   const p = panel();
-  const { promise } = p.begin({ title: 'T', items: [] });
+  const { id, promise } = p.begin({ title: 'T', items: [] });
   promise.catch(() => {});
   assert.throws(() => p.cancel({ id: 'other' }), /不匹配/);
   assert.ok(p.state().pending !== null, 'the review is still waiting');
-  p.cancel({});
+  p.cancel({ id });
 });
 
 test('a rebound Host is refused even when the Origin matches it', async () => {
@@ -405,7 +486,7 @@ test('begin honours a per-call timeout instead of the panel default', async () =
 
 test('a multi-select cannot submit an exclusive option together with another', () => {
   const p = panel({ timeoutMs: 5000 });
-  const { promise } = p.begin({ title: 'T', items: [
+  const { id, promise } = p.begin({ title: 'T', items: [
     { id: '1', multiSelect: true, options: [
       { label: '打 tag' },
       { label: '都不做', exclusive: true },
@@ -413,10 +494,10 @@ test('a multi-select cannot submit an exclusive option together with another', (
   ] });
   promise.catch(() => {});
   assert.throws(
-    () => p.submit({ answers: [{ id: '1', selected: ['打 tag', '都不做'] }] }),
+    () => p.submit({ id, answers: [{ id: '1', selected: ['打 tag', '都不做'] }] }),
     (error) => error.code === 'CONFLICTING_SELECTION',
   );
-  const received = p.submit({ answers: [{ id: '1', selected: ['都不做'] }] });
+  const received = p.submit({ id, answers: [{ id: '1', selected: ['都不做'] }] });
   assert.equal(received.received, 1);
 });
 
@@ -477,11 +558,20 @@ test('a non-loopback peer is refused on every panel route, token or not', async 
   assert.equal(configPost.status, 403);
 
   assert.equal(p.state().pending.id, live.id, 'a refused request settles nothing');
-  p.cancel({});
+  p.cancel({ id: live.id });
 });
 
-test('every loopback spelling Node reports is accepted', async () => {
-  for (const address of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+test('every loopback peer address is accepted and everything else is refused', async () => {
+  const accepted = [
+    '127.0.0.1',
+    '127.0.0.2',
+    '127.255.255.254',
+    '::1',
+    '::FFFF:127.0.0.1',
+    '::ffff:127.10.20.30',
+    '0:0:0:0:0:0:0:1',
+  ];
+  for (const address of accepted) {
     const p = panel({ token: 'tk' });
     const response = fakeResponse();
     await routeOf(p, '/state').handler(
@@ -490,22 +580,62 @@ test('every loopback spelling Node reports is accepted', async () => {
     );
     assert.equal(response.status, 200, address);
   }
+
+  const refused = [
+    '203.0.113.9',
+    '0.0.0.0',
+    '192.168.1.50',
+    '::2',
+    '127.0.0.999',
+    'localhost',
+    '',
+    'not-an-ip',
+  ];
+  for (const address of refused) {
+    const p = panel({ token: 'tk' });
+    const response = fakeResponse();
+    await routeOf(p, '/state').handler(
+      fakeRequest({ host: '127.0.0.1:9' }, { socket: loopbackSocket({ remoteAddress: address }) }),
+      response,
+    );
+    assert.equal(response.status, 403, address);
+  }
 });
 
-test('allowNonLoopback admits a NIC-bound server only by its own Host', async () => {
+test('Host accepts every loopback spelling and refuses anything else', async () => {
+  const accepted = [
+    '127.0.0.1:9',
+    '127.0.0.2:9',
+    '127.1:9', // the URL parser expands this to 127.0.0.1
+    '[::1]:9',
+    '[0:0:0:0:0:0:0:1]:9',
+    '[::ffff:127.0.0.1]:9', // Node serialises it as [::ffff:7f00:1]
+    'localhost:9',
+  ];
+  for (const host of accepted) {
+    const p = panel({ token: 'tk' });
+    const response = fakeResponse();
+    await routeOf(p, '/state').handler(fakeRequest({ host }), response);
+    assert.equal(response.status, 200, host);
+  }
+
+  const refused = ['evil.example:9', '0.0.0.0:9', '192.168.1.50:9', '[::ffff:192.168.1.50]:9'];
+  for (const host of refused) {
+    const p = panel({ token: 'tk' });
+    const response = fakeResponse();
+    await routeOf(p, '/state').handler(fakeRequest({ host }), response);
+    assert.equal(response.status, 403, host);
+  }
+});
+
+test('the panel ignores a leftover allowNonLoopback option and still refuses a NIC peer', async () => {
   const p = panel({ token: 'tk', allowNonLoopback: true });
-  const state = routeOf(p, '/state');
+  assert.equal('allowNonLoopback' in p, false, 'the opt-out is gone from the instance');
   const bound = fakeResponse();
-  await state.handler(fakeRequest({ host: '192.168.1.50:8080' }, {
+  await routeOf(p, '/state').handler(fakeRequest({ host: '192.168.1.50:8080' }, {
     socket: loopbackSocket({ remoteAddress: '192.168.1.50', localAddress: '192.168.1.50' }),
   }), bound);
-  assert.equal(bound.status, 200, 'the bound address is an accepted Host');
-
-  const rebound = fakeResponse();
-  await state.handler(fakeRequest({ host: 'evil.example:8080' }, {
-    socket: loopbackSocket({ remoteAddress: '192.168.1.50', localAddress: '192.168.1.50' }),
-  }), rebound);
-  assert.equal(rebound.status, 403, 'a rebound Host is still refused');
+  assert.equal(bound.status, 403, 'there is no non-loopback opt-out any more');
 });
 
 test('the config route refuses GET and POST without the panel token', async () => {
@@ -549,28 +679,107 @@ test('the config route accepts the panel token on GET and POST', async () => {
   assert.equal(saved[1].panelThreshold, 3);
 });
 
-test('the settings token probe reads the token without claiming the panel is mounted', async () => {
+test('the settings token probe returns only the token, never the pending review', async () => {
   const { p } = settingsPanel('tk');
+  const live = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], sessionId: 'sess-a' });
+  live.promise.catch(() => {});
   const response = fakeResponse();
   await routeOf(p, '/state').handler(
-    fakeRequest({ host: '127.0.0.1:9' }, { url: ROUTE_BASE + '/state?probe=token' }),
+    fakeRequest({ host: '127.0.0.1:9' }, {
+      url: ROUTE_BASE + '/state?probe=token&session=sess-a',
+    }),
     response,
   );
   assert.equal(response.status, 200);
   assert.equal(response.body.token, 'tk');
+  assert.equal('pending' in response.body, false, 'a probe never reads the review');
   assert.equal(p.known(), false, 'a settings probe is not a panel presence');
+  p.cancel({ id: live.id, session: 'sess-a' });
+});
+
+test('health reports presence but never the pending review id', async () => {
+  const p = panel({ token: 'tk', timeoutMs: 1234 });
+  const live = p.begin({ title: 'T', items: [], sessionId: 'sess-a' });
+  live.promise.catch(() => {});
+  p.touch();
+  const response = fakeResponse();
+  await routeOf(p, '/health').handler(fakeRequest({ host: '127.0.0.1:9' }), response);
+  assert.equal(response.status, 200);
+  assert.equal(response.body.available, true);
+  assert.equal(response.body.polled, true);
+  assert.equal(response.body.timeout_ms, 1234);
+  assert.equal('pending' in response.body, false, 'health must not leak the review id');
+  p.cancel({ id: live.id, session: 'sess-a' });
+});
+
+test('the HTTP submit and cancel routes require the review id and session', async () => {
+  const p = panel({ token: 'tk', timeoutMs: 5000 });
+  const { id, promise } = p.begin({ title: 'T', items: [], sessionId: 'sess-a' });
+  promise.catch(() => {});
+  const tokenHeaders = { host: '127.0.0.1:9', 'x-batch-review-token': 'tk' };
+  const post = async (suffix, body) => {
+    const response = fakeResponse();
+    await routeOf(p, suffix).handler(fakePost(tokenHeaders, JSON.stringify(body)), response);
+    return response;
+  };
+
+  const missingId = await post('/submit', { session: 'sess-a', answers: [] });
+  assert.equal(missingId.status, 400, 'a submit without an id is refused');
+  assert.match(missingId.body.error, /id 不匹配/);
+  for (const badId of [42, ['x'], null, {}]) {
+    const response = await post('/submit', { id: badId, session: 'sess-a', answers: [] });
+    assert.equal(response.status, 400, 'a non-string id is refused: ' + JSON.stringify(badId));
+    assert.match(response.body.error, /id 不匹配/);
+  }
+  const missingSession = await post('/submit', { id, answers: [] });
+  assert.equal(missingSession.status, 400);
+  assert.match(missingSession.body.error, /另一个会话/);
+  const cancelMissingId = await post('/cancel', { session: 'sess-a' });
+  assert.equal(cancelMissingId.status, 400, 'a cancel without an id is refused');
+  assert.equal(cancelMissingId.body.error, missingId.body.error);
+  assert.ok(p.state('sess-a').pending !== null, 'refused requests settle nothing');
+
+  const accepted = await post('/submit', { id, session: 'sess-a', answers: [] });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await promise, { answers: [] });
+});
+
+test('the HTTP submit route requires an id even for a session-less review', async () => {
+  const p = panel({ token: 'tk', timeoutMs: 5000 });
+  const { id, promise } = p.begin({ title: 'T', items: [] });
+  promise.catch(() => {});
+  const response = fakeResponse();
+  await routeOf(p, '/submit').handler(
+    fakePost({ host: '127.0.0.1:9', 'x-batch-review-token': 'tk' }, '{"answers":[]}'),
+    response,
+  );
+  assert.equal(response.status, 400);
+  assert.match(response.body.error, /id 不匹配/);
+  assert.ok(p.state().pending !== null, 'the review is still waiting');
+  p.cancel({ id });
+});
+
+test('token comparison accepts only an exact match', () => {
+  const p = panel({ token: 'abcdef' });
+  assert.equal(p.authorized({ headers: { 'x-batch-review-token': 'abcdef' } }), true);
+  assert.equal(p.authorized({ headers: { 'x-batch-review-token': 'abcde' } }), false);
+  assert.equal(p.authorized({ headers: { 'x-batch-review-token': 'abcdeg' } }), false);
+  assert.equal(p.authorized({ headers: { authorization: 'Bearer abcdef' } }), true);
+  assert.equal(p.bodyAuthorized({ token: 'abcdef' }), true);
+  assert.equal(p.bodyAuthorized({ token: 'abcdeg' }), false);
+  assert.equal(p.bodyAuthorized({ token: 'abcde' }), false);
 });
 
 test('a review asked by another session cannot be submitted or cancelled from this one', () => {
   const p = panel({ timeoutMs: 5000 });
-  const { promise } = p.begin({ title: 'T', items: [], sessionId: 'sess-a' });
+  const { id, promise } = p.begin({ title: 'T', items: [], sessionId: 'sess-a' });
   promise.catch(() => {});
-  assert.throws(() => p.submit({ session: 'sess-b', answers: [] }),
+  assert.throws(() => p.submit({ id, session: 'sess-b', answers: [] }),
     (error) => error.code === 'SESSION_MISMATCH');
-  assert.throws(() => p.cancel({ session: 'sess-b' }),
+  assert.throws(() => p.cancel({ id, session: 'sess-b' }),
     (error) => error.code === 'SESSION_MISMATCH');
   assert.ok(p.state('sess-a').pending !== null, 'the review is still waiting');
-  p.cancel({ session: 'sess-a' });
+  p.cancel({ id, session: 'sess-a' });
 });
 
 test('dispose cancels the waiting review, clears its timer and forgets the last review', async () => {
@@ -590,7 +799,7 @@ test('dispose cancels the waiting review, clears its timer and forgets the last 
 
   // A review that settled before the unload is dropped too.
   const second = p.begin({ title: 'U', items: [] });
-  p.submit({ answers: [] });
+  p.submit({ id: second.id, answers: [] });
   await second.promise;
   assert.notEqual(p.recent(second.id), null);
   p.dispose();

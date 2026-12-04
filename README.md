@@ -57,7 +57,7 @@ Agent → batch_review({ title, items: [6 条] })
 | Item cap（条目上限） | 100 | 1–500 | 一次批阅最多几条；超过直接驳回并提示拆批，不渲染 |
 | Timeout (ms)（超时） | 15 分钟 | 1 秒–24 小时 | 一次批阅在面板上的**总等待基准**；实际上限 = 基准 + 6 秒/条，默认最高 45 分钟（配置的基准更大时以配置为准）。超时按取消返回（不会变成通过）。单次工具调用只等约 90 秒，然后返回 `pending: true` + `review_id`，需要再调一次续等 |
 
-［高级设置］里另有：`virtualThreshold`（虚拟滚动阈值）、`maxBodyBytes`（请求体上限）、`allowExternalPersist`（允许持久化到工作目录外）、`injectRoutingRule`（是否把路由规则注入 system prompt）。另有一个只在配置文件里改的 `allowNonLoopback`（默认 false；让面板接受非回环对端，用于把 DSH webServer 绑定到网卡时）。这些**一般不需要改**，调整前请确认影响。
+［高级设置］里另有：`virtualThreshold`（虚拟滚动阈值）、`maxBodyBytes`（请求体上限）、`allowExternalPersist`（允许持久化到工作目录外）、`injectRoutingRule`（是否把路由规则注入 system prompt）。面板**只服务回环对端**：原 `allowNonLoopback`（接受非回环对端）已移除，配置文件里残留该键会被忽略并在启动时告警；经反代或隧道访问 GUI 时面板不会出现。这些**一般不需要改**，调整前请确认影响。
 
 ## 安装
 
@@ -154,7 +154,7 @@ dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/a
 
 - **面板依赖客户端半区**：面板挂在 `conversation.input.dock`，只在挂载时轮询。宿主没有 `webServer`、客户端没加载 bundle、或用户不在会话页，都等于［面板不在线］，工具会降级到原生卡片而不是一直等。
 - **原生卡片没有续等**：等待是一次性的，例如在 PTC 模式下宿主执行预算（如 `run_code` 默认 2 分钟）会在用户作答前掐断它，这也是现在默认都走面板的原因之一。
-- **面板只接受回环对端与回环 Host**：接口先拒绝非回环的 TCP 对端，再拒绝 `localhost` / `127.0.0.1` / `::1`（或 socket 自身绑定地址）以外的 `Host`；经反代、隧道访问 GUI 时面板不会出现（除非显式打开 `allowNonLoopback`），工具退回原生卡片、结论不丢；浏览器控制台会提示一次。
+- **面板只接受回环对端与回环 Host**：接口先拒绝非回环的 TCP 对端，再拒绝归一化后仍不是回环的 `Host`（`localhost`、整个 `127/8`、`::1`、IPv4-mapped `::ffff:127.x.x.x`、或 socket 自身绑定地址）；经反代、隧道访问 GUI 时面板不会出现，工具退回原生卡片、结论不丢；浏览器控制台会提示一次。
 - **原生卡片上说明文字并入标题**：`expect` / `boolDesc` / `detail` 会用破折号接在标题后（如［重启 — 不白屏］），不再作为宿主卡片的 `detail` 行下发——那一行的左边距只有 2px（标题所在的 header 是 24px）且继承主色，看起来像顶到标题左侧外的一条线。面板仍把说明作为独立的、缩进且灰色的说明行显示。
 - **原生卡片只认 root Agent**：`userQuestions.ask()` 只接受 live runtime root，子代理走到卡片路径会拿到 `DELEGATED_CALLER`。面板路径不经过这个宿主调用，所以面板在线时子代理仍能通过面板提问。
 - **持久化需显式开启**：批阅结果默认不落盘；传 `persist: "<路径>"` 才会把结论写成 UTF-8 JSON（返回的 `persisted` 是实际写入的绝对路径）。`persist` 默认只能写 agent 工作区 / 宿主进程 cwd 子树，写到别处需在配置里设 `allowExternalPersist: true`。不传的话，会话中途结束就是 `cancelled: true`，需要重新问一遍。设置页会单独写自己的配置文件（见下一条）。
@@ -166,7 +166,7 @@ dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/a
 ## 安全边界
 
 - **session id 是界面隔离，不是用户认证**：批阅只显示给发起它的会话；它不构成跨用户权限控制，同一 DSH 用户的其他会话/页面仍可能读到本机路由的返回。
-- **本机同用户进程可访问本机路由**：`/api/batch-review/*` 挂在宿主 webServer 上，默认只接受回环对端（`127.0.0.1` / `::1` / IPv4-mapped）。同一台机器、同一用户运行的其他程序可以请求这些路由；把 `allowNonLoopback` 打开（或经反代 / 隧道）会扩大暴露面，需要自行在网络层加认证。
+- **本机同用户进程可访问本机路由**：`/api/batch-review/*` 挂在宿主 webServer 上，默认只接受回环对端（`127.0.0.1` / `::1` / IPv4-mapped）。同一台机器、同一用户运行的其他程序可以请求这些路由；把 GUI 放在反代 / 隧道后面不会让面板可用（面板只服务回环）。确实需要远程批阅时，请另配带网络认证的方案，不要依赖 Host 头。
 - **HTML 回传只信任本机生成的页面**：`collect_server.py` 用页面内嵌的一次性 token 认证提交；不要把回传端口暴露到局域网，也不要把生成的页面交给不受信任的人。
 - **设置文件**：`$DSH_HOME/dsh-batch-review.config.json`（默认 `~/.dsh/dsh-batch-review.config.json`）。卸载插件不会删除该文件，也不会删除你用 `persist` 主动写出的结果。
 - **路由规则注入默认开启**：`injectRoutingRule` 默认把「需要用户表态时用 batch_review」写进 system prompt；纯文字用户可以关掉它，或在本机修改 `lib/prompt.js` 的注入文本以收窄触发条件。

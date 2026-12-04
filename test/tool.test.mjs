@@ -267,7 +267,7 @@ test('wait_ms is clamped to the documented 1000-300000 range', () => {
 // through the panel's public submit contract.
 test('a bare 无 option label is mutually exclusive automatically', () => {
   const p = new BatchReviewPanel({ timeoutMs: 5_000, unrefTimer: false });
-  const { promise } = p.begin({ title: 'T', items: [
+  const { id, promise } = p.begin({ title: 'T', items: [
     { id: '1', multiSelect: true, options: [
       { label: '打 tag' },
       { label: '无' },
@@ -276,11 +276,11 @@ test('a bare 无 option label is mutually exclusive automatically', () => {
   ] });
   promise.catch(() => {});
   assert.throws(
-    () => p.submit({ answers: [{ id: '1', selected: ['打 tag', '无'] }] }),
+    () => p.submit({ id, answers: [{ id: '1', selected: ['打 tag', '无'] }] }),
     (error) => error.code === 'CONFLICTING_SELECTION',
     'the whole label 无 cannot sit next to another option',
   );
   // A label that merely starts with 无 is an ordinary option, not the sentinel.
-  const received = p.submit({ answers: [{ id: '1', selected: ['打 tag', '无说明'] }] });
+  const received = p.submit({ id, answers: [{ id: '1', selected: ['打 tag', '无说明'] }] });
   assert.equal(received.received, 1);
 });
