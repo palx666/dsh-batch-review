@@ -240,10 +240,14 @@ def safe_cell(value):
 
     CSV 没有“单元格类型”，只能加单引号前缀让表格软件按文本处理；前缀加在原文
     之前，前导空白不再被剥掉（撇号仍是单元格首字符）。判断本身仍先 lstrip，
-    空白字符无法绕过。
+    空白字符无法绕过；唯一例外是前导空白里含 CR/LF——留在单元格里会造出跨行
+    单元格，朴素按行解析会被打断（P3-D），这类输入回退到剥空白。
     """
     text = "" if value is None else str(value)
     if formula_like(text):
+        lead = text[: len(text) - len(text.lstrip(FORMULA_LEADING))]
+        if "\r" in lead or "\n" in lead:
+            return "'" + text.lstrip(FORMULA_LEADING)
         return "'" + text
     return text
 

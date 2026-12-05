@@ -26,12 +26,12 @@
 - A failed token sidecar write fails the build (no page that can only 403); build and collector share one path rule (`--out` directory, then `REVIEW_OUT`, then the temp directory) with a compatibility mirror to the old temp location.
 - The page probes with a challenge-response (nonce + SHA-256 proof) and never sends the token to a port holder; `/health` cannot mimic the live channel without the proof.
 - Preflight only echoes allowed origins; `Access-Control-Allow-Origin: *` and the Private-Network header are gone.
-- Fallback files use random names and atomic replacement; CSV/XLSX formula neutralisation decides on the whitespace-stripped text but keeps the original.
+- Fallback files use random names and atomic replacement; CSV/XLSX formula neutralisation decides on the whitespace-stripped text but keeps the original (leading CR/LF excepted, to avoid multi-line cells).
 
 ### Fixed: review contract and CI
 
 - build and collector share the field limits and reject unknown types, duplicate ids and over-long titles/answers; `MAX_BODY` is raised to 40 MB so a legal maximum-size submission is not a 413.
-- The rebuilt report keeps the sequential-mode jump warning; `blocked_by` must reference an item present in the submission (non-ascending ids are allowed), and `assumed_pass` only applies to confirm.
+- The rebuilt report keeps the sequential-mode jump warning (range sorted by id); `blocked_by` must reference an item present in the submission (non-ascending ids are allowed, cycles are rejected), and `assumed_pass` only applies to confirm.
 - CI pins the test count per OS (Windows 167 / Linux 164) and requires `pass + skipped == tests`, `fail 0` and `cancelled 0`.
 
 ## 1.1.1 — 2026-11-29

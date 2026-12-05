@@ -185,7 +185,7 @@ test('a hard link at the persist target is replaced, not written through', async
     assert.equal(
       await readFile(host, 'utf8'),
       original,
-      'unlink drops only the directory entry target named, so the other end is untouched',
+      'rename swaps only the directory entry target named, so the other end is untouched',
     );
     assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), payload);
     assert.equal((await stat(target)).nlink, 1, 'the target is a fresh file, not the shared inode');

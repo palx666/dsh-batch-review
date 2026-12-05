@@ -211,6 +211,17 @@ class CollectorServerTest(unittest.TestCase):
         self.assertEqual(3, saved["focus"])
         self.assertIn("跳过了第 1–2 条仍未表态", saved["report_text"])
 
+    def test_jump_warning_range_sorted_for_nonascending_ids(self):
+        # P3-B：数组乱序 [3,2,1]、focus=3 时，区间应按 id 输出 1–2，而不是 2–1。
+        status, _, _ = self.post(payload(
+            mode="sequential",
+            focus=3,
+            items=[item(id=3, state="pass", answer="通过"),
+                   item(id=2, state="open", answer=""),
+                   item(id=1, state="open", answer="")]))
+        self.assertEqual(200, status)
+        self.assertIn("跳过了第 1–2 条仍未表态", self.httpd.latest["report_text"])
+
     def test_no_jump_warning_without_focus(self):
         data = payload(
             mode="sequential",
@@ -289,6 +300,19 @@ class CollectorServerTest(unittest.TestCase):
             item(id=2, state="block", blocked_by=1, answer="")]))
         self.assertEqual(200, status)
         self.assertEqual(1, self.httpd.latest["items"][1]["blocked_by"])
+
+    def test_blocked_by_cycle_rejected(self):
+        # 互指：报告会写“1 被 #2 阻塞 / 2 被 #1 阻塞”，拒绝（P3-A）。
+        status, _, _ = self.post(payload(items=[
+            item(id=1, state="block", blocked_by=2),
+            item(id=2, state="block", blocked_by=1)]))
+        self.assertEqual(400, status)
+        # 三节点环：拒绝。
+        status, _, _ = self.post(payload(items=[
+            item(id=1, state="block", blocked_by=3),
+            item(id=2, state="block", blocked_by=1),
+            item(id=3, state="block", blocked_by=2)]))
+        self.assertEqual(400, status)
 
     def test_block_without_blocked_by_rejected(self):
         status, _, _ = self.post(payload(items=[item(state="block", blocked_by=None)]))
@@ -661,7 +685,9 @@ class BuildFormulaTest(unittest.TestCase):
     def test_safe_cell_keeps_leading_whitespace(self):
         self.assertEqual("' =1+1", build_review.safe_cell(" =1+1"))
         self.assertEqual("'\t@x", build_review.safe_cell("\t@x"))
-        self.assertEqual("'\r\n-2", build_review.safe_cell("\r\n-2"))
+        # 前导 CR/LF 会造出跨行单元格，回退到剥空白（P3-D）。
+        self.assertEqual("'-2", build_review.safe_cell("\r\n-2"))
+        self.assertEqual("'=1+1", build_review.safe_cell("\r\n=1+1"))
         self.assertEqual("正常", build_review.safe_cell("正常"))
 
     def test_csv_neutralises_formula_prefixes(self):

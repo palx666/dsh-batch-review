@@ -233,6 +233,17 @@ def clean_items(raw_items):
             "assumed_pass": assumed,
             "note": _text(raw.get("note"), "items[%d].note" % idx, MAX_NOTE),
         })
+    # 成环检测（P3-A）：blocked_by 只校验“指向存在条目”，互指或多节点环会让
+    # 报告写出“1 被 #2 阻塞 / 2 被 #1 阻塞”，读者无法判断真实依赖。
+    edges = {it["id"]: it["blocked_by"] for it in items if it["blocked_by"] is not None}
+    for start in edges:
+        path = set()
+        node = start
+        while node in edges:
+            if node in path:
+                raise PayloadError("items 的 blocked_by 存在环（涉及 id %r）" % node)
+            path.add(node)
+            node = edges[node]
     return items
 
 
@@ -288,8 +299,11 @@ def rebuild_report_text(payload, submitted_at):
         jumped = [it for it in payload["items"]
                   if it["id"] < focus and it["state"] == "open"]
         if jumped:
+            # 区间必须按 id 取 min/max：items 数组允许乱序（P2-1），
+            # 用 jumped[0]/jumped[-1] 会写出“第 2–1 条”这种倒置区间（P3-B）。
+            lo, hi = min(j["id"] for j in jumped), max(j["id"] for j in jumped)
             out.append("注意：顺序模式下跳过了第 %s–%s 条仍未表态的步骤就往下答了。"
-                       % (jumped[0]["id"], jumped[-1]["id"]))
+                       % (lo, hi))
     out.append("填写时间：" + submitted_at)
     return "\n".join(out)
 
