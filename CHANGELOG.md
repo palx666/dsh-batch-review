@@ -24,13 +24,13 @@
 - 令牌 sidecar 写入失败即构建失败（不再生成必然 403 的页面）；build 与 collector 共用同一路径规则（`--out` 目录 → `REVIEW_OUT` → 临时目录），并兼容旧版临时位置。
 - 页面探测改为挑战-应答（nonce + SHA-256 证明），探测不再发送令牌；`/health` 无证明不冒充在线通道。
 - 预检只回显允许的 Origin，删除 `Access-Control-Allow-Origin: *` 与 Private-Network 头。
-- 回退文件改随机名 + 原子替换；CSV/XLSX 公式中和先剥前导空白。
+- 回退文件改随机名 + 原子替换；CSV/XLSX 公式中和按剥离空白后的首字符判断、原文保留。
 
 ### 修复：批阅契约与 CI
 
 - build 与 collector 共享字段上限，校验 type 合法、id 唯一、标题与答案长度；`MAX_BODY` 提升到 40 MB，容纳上限内的合法提交。
-- 服务端重建保留顺序模式跳步警告，校验 `blocked_by` 指向已出现条目、`assumed_pass` 只用于 confirm。
-- CI 按 OS 固定测试数（Windows 167 / Linux 166），要求 `pass + skipped == tests`、`fail 0`、`cancelled 0`。
+- 服务端重建保留顺序模式跳步警告，校验 `blocked_by` 指向本次提交中存在的条目（允许乱序 id）、`assumed_pass` 只用于 confirm。
+- CI 按 OS 固定测试数（Windows 167 / Linux 164），要求 `pass + skipped == tests`、`fail 0`、`cancelled 0`。
 
 ## 1.1.1 — 2026-11-29
 

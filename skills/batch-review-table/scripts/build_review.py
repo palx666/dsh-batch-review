@@ -238,12 +238,13 @@ def formula_like(text):
 def safe_cell(value):
     """中和以 = + - @ 开头的单元格，避免 CSV/Excel 公式注入。
 
-    CSV 没有“单元格类型”，只能加单引号前缀让表格软件按文本处理；前缀加在
-    lstrip 之后的文本上，空白字符无法绕过。
+    CSV 没有“单元格类型”，只能加单引号前缀让表格软件按文本处理；前缀加在原文
+    之前，前导空白不再被剥掉（撇号仍是单元格首字符）。判断本身仍先 lstrip，
+    空白字符无法绕过。
     """
     text = "" if value is None else str(value)
     if formula_like(text):
-        return "'" + text.lstrip(FORMULA_LEADING)
+        return "'" + text
     return text
 
 

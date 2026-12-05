@@ -269,14 +269,19 @@ class CollectorServerTest(unittest.TestCase):
             collect_server.clean_items([item(id=i) for i in range(1, collect_server.MAX_ITEMS + 2)])
 
     # ---- 跨字段校验（N9） ----
-    def test_blocked_by_must_reference_an_earlier_item(self):
-        # 引用后面才出现的 id：拒绝。
+    def test_blocked_by_must_reference_an_existing_item(self):
+        # 引用后面才出现的 id：页面按 id 大小标记阻塞时会这样产生（items 数组
+        # 不保证升序），放行。
         status, _, _ = self.post(payload(items=[
             item(id=1, state="block", blocked_by=2), item(id=2)]))
-        self.assertEqual(400, status)
+        self.assertEqual(200, status)
         # 悬空 id：拒绝。
         status, _, _ = self.post(payload(items=[
             item(id=1, state="block", blocked_by=99)]))
+        self.assertEqual(400, status)
+        # 指向自己：拒绝。
+        status, _, _ = self.post(payload(items=[
+            item(id=1, state="block", blocked_by=1)]))
         self.assertEqual(400, status)
         # 引用前面的真实 id：通过。
         status, _, _ = self.post(payload(items=[
@@ -653,10 +658,10 @@ class BuildFormulaTest(unittest.TestCase):
         self.assertFalse(build_review.formula_like(" 正常标题"))
         self.assertFalse(build_review.formula_like(""))
 
-    def test_safe_cell_prefixes_after_lstrip(self):
-        self.assertEqual("'=1+1", build_review.safe_cell(" =1+1"))
-        self.assertEqual("'@x", build_review.safe_cell("\t@x"))
-        self.assertEqual("'-2", build_review.safe_cell("\r\n-2"))
+    def test_safe_cell_keeps_leading_whitespace(self):
+        self.assertEqual("' =1+1", build_review.safe_cell(" =1+1"))
+        self.assertEqual("'\t@x", build_review.safe_cell("\t@x"))
+        self.assertEqual("'\r\n-2", build_review.safe_cell("\r\n-2"))
         self.assertEqual("正常", build_review.safe_cell("正常"))
 
     def test_csv_neutralises_formula_prefixes(self):
@@ -671,13 +676,13 @@ class BuildFormulaTest(unittest.TestCase):
         rows = list(csv.reader(io.StringIO(build_review.render_csv(data))))
         self.assertEqual(
             ["'=cmd|' /C calc'!A0", "'+1+1", "'-2+3", "'@SUM(A1:A2)",
-             "'=HYPERLINK(\"http://x\")", "正常标题"],
+             "'  =HYPERLINK(\"http://x\")", "正常标题"],
             [row[2] for row in rows[1:]])
 
     def test_csv_neutralises_formula_in_expect_column(self):
         data = {"items": [{"id": 1, "label": "ok", "expect": " =HYPERLINK(\"http://x\")"}]}
         rows = list(csv.reader(io.StringIO(build_review.render_csv(data))))
-        self.assertTrue(rows[1][3].startswith("'="), rows[1][3])
+        self.assertTrue(rows[1][3].startswith("' ="), rows[1][3])
 
     @unittest.skipUnless(importlib.util.find_spec("openpyxl"), "openpyxl 未安装")
     def test_xlsx_forces_text_for_formula_like_cells(self):

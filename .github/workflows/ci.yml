@@ -47,11 +47,13 @@ jobs:
             || { echo "::error::$skipped tests skipped; at most the UNC probe may skip"; exit 1; }
           # Pin the suite size per OS (raise it when tests are added) so deleting a
           # test file turns CI red instead of passing on a green pipeline. Node
-          # 20/22/24 all report the same clean count; the 149 this file used to pin
-          # for Node 22 came from a run with 16 failing tests, not a clean baseline.
+          # 20/22/24 all report the same clean count; the difference between the
+          # two OSes is the three win32-only persist probes (UNC, ADS, device
+          # names). The 149 this file used to pin for Node 22 came from a run with
+          # 16 failing tests, not a clean baseline.
           case '${{ matrix.os }}' in
             windows-*) expected=167 ;;
-            *)         expected=166 ;;
+            *)         expected=164 ;;
           esac
           [ "$tests" -ge "$expected" ] \
             || { echo "::error::only $tests tests ran; expected at least $expected"; exit 1; }

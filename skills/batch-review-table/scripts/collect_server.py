@@ -169,6 +169,12 @@ def clean_items(raw_items):
         raise PayloadError("payload needs items[]")
     if len(raw_items) > MAX_ITEMS:
         raise PayloadError("items 过多（%d > %d）" % (len(raw_items), MAX_ITEMS))
+    # blocked_by 只需要指向本次 payload 里真实存在的条目（P2-1）：页面按 id
+    # 大小标记阻塞，而 items 数组不保证升序，旧约束会把页面自己的合法提交拒掉。
+    declared_ids = set()
+    for raw in raw_items:
+        if isinstance(raw, dict) and _is_int(raw.get("id")):
+            declared_ids.add(raw.get("id"))
     items = []
     seen = set()
     for idx, raw in enumerate(raw_items, 1):
@@ -191,10 +197,13 @@ def clean_items(raw_items):
         blocked_by = raw.get("blocked_by")
         if blocked_by is not None and not _is_int(blocked_by):
             raise PayloadError("items[%d].blocked_by 必须是整数或 null" % idx)
-        if blocked_by is not None and blocked_by not in seen:
-            # 跨字段校验（N9）：阻塞关系只能指向前面的条目；悬空 id 会让报告失真。
+        if blocked_by is not None and blocked_by == item_id:
+            raise PayloadError("items[%d].blocked_by 不能指向自己" % idx)
+        if blocked_by is not None and blocked_by not in declared_ids:
+            # 跨字段校验（N9）：阻塞关系必须指向本次 payload 中真实存在的条目；
+            # 不要求“在前面”——页面按 id 大小标记阻塞，数组顺序可能与 id 不同（P2-1）。
             raise PayloadError(
-                "items[%d].blocked_by 必须引用前面已出现的条目 id（收到 %r）"
+                "items[%d].blocked_by 必须是本次 payload 中存在的条目 id（收到 %r）"
                 % (idx, blocked_by))
         if state == "block" and blocked_by is None:
             raise PayloadError("items[%d].state=block 必须带 blocked_by" % idx)
