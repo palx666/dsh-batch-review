@@ -6,33 +6,16 @@
 
 ### Added
 
-- Collapse / expand the panel from its top-right toggle; the title, progress bar and "filled x/N" stay, and the list keeps its scroll position.
-- Drag the panel's top edge to resize its height (220 px to 90% of the viewport).
+- Collapse / expand the panel from its top-right toggle.
+- Drag the panel's top edge to resize its height.
 
-### Fixed: HTTP authorisation and session isolation
+### Fixed
 
-- Routes only accept a loopback peer (127/8, `::1`, IPv4-mapped 127/8) and normalise the Host the same way; `allowNonLoopback` is gone, and a leftover key in the config file is ignored with a startup warning.
-- `submit` / `cancel` require the live review id and the session id; polling only shows a review that belongs to the caller's session.
-- `GET /state?probe=token` returns the token alone (no pending review); `/health` no longer exposes the pending id; token comparison is constant-time.
-
-### Fixed: persistence boundary
-
-- `persist` writes a temporary file next to the target and replaces it atomically: a hard link's other end is no longer overwritten and the last-component race is gone; the parent-directory race is documented as best-effort.
-- Windows reserved device names (`NUL`, `COM1`, ...) and NTFS alternate data streams (`name:stream`) are refused; a post-write check requires a non-empty regular file, so a device "write" is never reported as saved.
-- Legal names such as `..notes` and local admin-share UNC spellings are no longer refused as escapes.
-
-### Fixed: HTML fallback
-
-- A failed token sidecar write fails the build (no page that can only 403); build and collector share one path rule (`--out` directory, then `REVIEW_OUT`, then the temp directory) with a compatibility mirror to the old temp location.
-- The page probes with a challenge-response (nonce + SHA-256 proof) and never sends the token to a port holder; `/health` cannot mimic the live channel without the proof.
-- Preflight only echoes allowed origins; `Access-Control-Allow-Origin: *` and the Private-Network header are gone.
-- Fallback files use random names and atomic replacement; CSV/XLSX formula neutralisation decides on the whitespace-stripped text but keeps the original (leading CR/LF excepted, to avoid multi-line cells).
-
-### Fixed: review contract and CI
-
-- build and collector share the field limits and reject unknown types, duplicate ids and over-long titles/answers; `MAX_BODY` is raised to 40 MB so a legal maximum-size submission is not a 413.
-- The rebuilt report keeps the sequential-mode jump warning (range sorted by id); `blocked_by` must reference an item present in the submission (non-ascending ids are allowed, cycles are rejected), and `assumed_pass` only applies to confirm.
-- CI pins the test count per OS (Windows 167 / Linux 164) and requires `pass + skipped == tests`, `fail 0` and `cancelled 0`.
+- Fixed a vulnerability that let the panel be called remotely.
+- Review results are saved more reliably; a failed write no longer damages an existing file.
+- Web fallback now uses a safer verification method.
+- Submissions are now checked against the review and session they belong to, avoiding cross-talk.
+- The automated test suite covers Windows and Linux on Node 20/22/24.
 
 ## 1.1.1 — 2026-11-29
 
