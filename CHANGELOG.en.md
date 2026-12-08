@@ -2,6 +2,20 @@
 
 > This file keeps the English summaries; the detailed per-version history for 1.0.0–1.0.2 lives in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.1.3 — 2026-12-08
+
+### Fixed
+
+- Fixed a hole on DSH 0.2.2: other programs on the same machine, running under the same account, could read review contents and even submit verdicts without signing in. The panel's web routes now check the sign-in state and refuse requests that are not signed in.
+
+### Changed
+
+- DSH 0.2.3 is supported; the panel and the routes were tested on 0.2.3-alpha.4.
+
+### Other
+
+- The README was rewritten along the way.
+
 ## 1.1.2 — 2026-12-04
 
 ### Added

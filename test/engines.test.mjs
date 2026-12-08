@@ -107,12 +107,19 @@ test('engines.dsh accepts every host version the README claims to support', () =
     '0.2.2-rc.1',
     '0.2.2-rc.5',
     '0.2.2',
+    '0.2.3-alpha.1',
+    '0.2.3-alpha.4',
+    '0.2.3-rc.1',
+    '0.2.3',
   ];
   for (const version of accepted) {
     assert.equal(satisfies(version, range), true, version + ' must satisfy ' + range);
   }
 
-  const rejected = ['0.2.0', '0.2.1-rc.2', '0.2.3-rc.1', '0.2.3', '0.3.0'];
+  // 0.2.3 is admitted now that the panel routes fence themselves and the host
+  // fences every route by default from that release; 0.2.4 and 0.3.0 are not,
+  // so a later host needs a fresh decision (and a fresh line of this test).
+  const rejected = ['0.2.0', '0.2.1-rc.2', '0.2.4', '0.3.0'];
   for (const version of rejected) {
     assert.equal(satisfies(version, range), false, version + ' must not satisfy ' + range);
   }

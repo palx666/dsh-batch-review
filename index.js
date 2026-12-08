@@ -20,6 +20,7 @@ import { makeBatchReviewTool } from './lib/tool.js';
 import { registerSkill } from './lib/skill.js';
 import { BatchReviewPanel } from './lib/panel.js';
 import { registerPrompt } from './lib/prompt.js';
+import { withHostAdmission } from './lib/admission.js';
 import {
   DEFAULTS,
   LIMITS,
@@ -125,7 +126,11 @@ export function apply(ctx, rawConfig) {
   // works, and `panel.available()` stays false so the tool never waits for it.
   try {
     ctx.inject(['webServer'], (webCtx) => {
-      const disposers = panel.routes().map((definition) => webCtx.webServer.register(definition));
+      // Every route asks the host's shared fence first (`connection.requestRejection`);
+      // a host without that service keeps the panel's own loopback guards.
+      const disposers = panel.routes().map((definition) =>
+        webCtx.webServer.register(withHostAdmission(webCtx, definition)),
+      );
       return () => {
         for (const dispose of disposers) {
           try {

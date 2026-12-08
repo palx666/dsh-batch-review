@@ -747,3 +747,58 @@ test('resuming a live review before submit waits another slice instead of failin
     release();
   }
 });
+
+test('apply wraps every panel route with the host admission fence', async () => {
+  const registered = [];
+  const ctx = makeCtx(async () => ({ answers: [] }));
+  ctx.inject = (services, callback) => {
+    assert.deepEqual(services, ['webServer']);
+    callback({
+      connection: {
+        requestRejection(request) {
+          return request?.headers?.origin === 'https://evil.example' ? 403 : undefined;
+        },
+      },
+      webServer: {
+        register(definition) {
+          registered.push(definition);
+          return () => {};
+        },
+      },
+    });
+    return () => {};
+  };
+
+  apply(ctx);
+
+  assert.equal(registered.length, 5, 'every panel route is registered');
+  for (const definition of registered) {
+    assert.equal(typeof definition.handler, 'function');
+    assert.equal(definition.kind, 'exact');
+    assert.match(definition.path, /^\/api\/batch-review\//);
+  }
+
+  // The host fence answers first: a rejected request never reaches the panel's
+  // own handler (a writeHead here would mean the route handler ran).
+  const blocked = {
+    statusCode: 0,
+    ended: false,
+    writeHead() {
+      throw new Error('the route handler must not run for a rejected request');
+    },
+    end() {
+      this.ended = true;
+    },
+  };
+  await registered[0].handler({ headers: { origin: 'https://evil.example' } }, blocked);
+  assert.equal(blocked.statusCode, 403);
+  assert.equal(blocked.ended, true);
+
+  // An admitted request falls through to the panel route: GET /state answers 200.
+  let wrote = null;
+  await registered[0].handler(
+    { headers: {}, socket: { remoteAddress: '127.0.0.1', localAddress: '127.0.0.1' } },
+    { statusCode: 0, writeHead(status) { wrote = status; }, end() {} },
+  );
+  assert.equal(wrote, 200);
+});
