@@ -10,8 +10,13 @@ import {
   buildRows,
   buildReport,
   cancelledReport,
+  pendingReport,
   sliceOf,
+  clampSlice,
+  waitSlice,
+  waitHeld,
 } from '../lib/tool.js';
+import { liveWaitMs } from '../lib/tool.js';
 import { BatchReviewPanel } from '../lib/panel.js';
 
 test('idOf keeps explicit ids and falls back to the 1-based position', () => {
@@ -25,6 +30,13 @@ test('titleOf prefers label, then op, then a numbered fallback', () => {
   assert.equal(titleOf({ label: 'L', op: 'O' }, '1'), 'L');
   assert.equal(titleOf({ op: 'O' }, '1'), 'O');
   assert.equal(titleOf({}, '1'), '第 1 条');
+});
+
+// A resumed review carries the panel's own schema (question), not the caller's
+// label/op fields: without this fallback the report degraded to "第 N 条".
+test('titleOf keeps the panel question when resuming a live review', () => {
+  assert.equal(titleOf({ question: '恢复的标题' }, '1'), '恢复的标题');
+  assert.equal(titleOf({ question: 'Q', label: 'L' }, '1'), 'L');
 });
 
 test('toQuestion maps confirm items onto the host schema', () => {
@@ -244,8 +256,8 @@ test('an exclusive option keeps its marker through to the panel', () => {
   ]);
 });
 
-test('wait_ms is clamped to the documented 1000-300000 range', () => {
-  assert.equal(sliceOf({}), 90_000, 'the default slice is 90 s');
+test('wait_ms is clamped to the floor and the effective call ceiling', () => {
+  assert.equal(sliceOf({}), 110_000, 'the default slice is 110 s');
   assert.equal(sliceOf({ wait_ms: 5_000 }), 5_000);
   assert.equal(sliceOf({ wait_ms: 1_000 }), 1_000, 'the documented floor itself is accepted');
   assert.equal(sliceOf({ wait_ms: 100 }), 1_000, 'below the floor is raised to it, not rejected');
@@ -253,13 +265,68 @@ test('wait_ms is clamped to the documented 1000-300000 range', () => {
   assert.equal(sliceOf({ wait_ms: 999_999 }), 300_000, 'above the ceiling is capped');
   assert.throws(
     () => sliceOf({ wait_ms: 0 }),
-    (error) => /1000–300000/.test(error.message),
+    (error) => /最小 1000/.test(error.message) && /max\(300000/.test(error.message),
     'the error names the real floor of 1000 ms',
   );
   assert.throws(
     () => sliceOf({ wait_ms: 'soon' }),
-    (error) => /1000–300000/.test(error.message),
+    (error) => /最小 1000/.test(error.message) && /max\(300000/.test(error.message),
   );
+});
+
+test('a zero panel timeout means the review waits without a limit', () => {
+  assert.equal(liveWaitMs({ timeoutMs: 0 }, 3), Infinity, '0 = no total wait limit');
+  assert.deepEqual(clampSlice({ wait_ms: 600_000 }, Infinity), {
+    ms: 600_000,
+    requestedMs: 600_000,
+    clamped: false,
+  }, 'an unlimited ceiling accepts the requested wait');
+});
+
+test('wait_ms may wait as long as the review itself allows', () => {
+  assert.equal(sliceOf({ wait_ms: 900_000 }, 900_000), 900_000, 'a direct call can wait the whole review');
+  assert.equal(sliceOf({ wait_ms: 600_000 }, 900_000), 600_000);
+  assert.equal(sliceOf({ wait_ms: 1_200_000 }, 900_000), 900_000, 'capped by the review budget');
+  assert.equal(sliceOf({ wait_ms: 600_000 }), 300_000, 'without an explicit max the old 5 min ceiling stays');
+});
+
+test('clampSlice says when the requested wait was cut', () => {
+  assert.deepEqual(clampSlice({ wait_ms: 600_000 }, 300_000), {
+    ms: 300_000,
+    requestedMs: 600_000,
+    clamped: true,
+  });
+  assert.deepEqual(clampSlice({ wait_ms: 60_000 }, 300_000), {
+    ms: 60_000,
+    requestedMs: 60_000,
+    clamped: false,
+  });
+  assert.deepEqual(clampSlice({}, 300_000), {
+    ms: 110_000,
+    requestedMs: null,
+    clamped: false,
+  });
+});
+
+test('pendingReport explains a cut wait instead of silently pretending', () => {
+  const text = pendingReport('T', 'br-1', 3, 'zh', 300, { requestedMs: 600_000, actualMs: 300_000, clamped: true });
+  assert.match(text, /600/, 'the requested wait is named');
+  assert.match(text, /300/, 'the actual wait is named');
+});
+
+test('a clamped wait names the effective ceiling and the time actually waited', () => {
+  const text = pendingReport('T', 'br-1', 3, 'zh', 5, { requestedMs: 600_000, actualMs: 300_000, clamped: true });
+  assert.match(text, /本次调用的等待上限 300 秒/, '300 s is the call ceiling, not necessarily the review total');
+  assert.match(text, /实际只等待了 5 秒/, 'the sentence reports the time this call really waited');
+  assert.doesNotMatch(text, /review 总等待上限/);
+  const english = pendingReport('T', 'br-1', 3, 'en', 5, { requestedMs: 600_000, actualMs: 300_000, clamped: true });
+  assert.match(english, /this call's ceiling of 300s/);
+  assert.match(english, /actually waited 5s/);
+});
+
+test('a configured default slice is still bounded by the call ceiling', () => {
+  assert.deepEqual(clampSlice({}, 300_000, 900_000), { ms: 300_000, requestedMs: null, clamped: false });
+  assert.deepEqual(clampSlice({}, Infinity, 900_000), { ms: 900_000, requestedMs: null, clamped: false });
 });
 
 // The tool description promises that a label reading 都不做/无/none is mutually
@@ -283,4 +350,40 @@ test('a bare 无 option label is mutually exclusive automatically', () => {
   // A label that merely starts with 无 is an ordinary option, not the sentinel.
   const received = p.submit({ id, answers: [{ id: '1', selected: ['打 tag', '无说明'] }] });
   assert.equal(received.received, 1);
+});
+
+test('waitSlice stops at once when the caller signal aborts and waitHeld releases its waiter', async () => {
+  const p = new BatchReviewPanel({ timeoutMs: 5_000, unrefTimer: false });
+  const woke = [];
+  const agent = { followup: (message) => woke.push(message) };
+  const started = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], agent });
+  started.promise.catch(() => {});
+  const controller = new AbortController();
+  const waiting = waitHeld(started.review, started.promise, 60_000, controller.signal);
+  assert.equal(started.review.waiters, 1);
+  controller.abort();
+  const outcome = await waiting;
+  assert.equal(outcome.time, true);
+  assert.equal(outcome.aborted, true);
+  assert.equal(started.review.waiters, 0, 'the waiter count is released as soon as the host aborts');
+  // With nobody waiting, a submit now wakes the agent. Before the fix the waiter
+  // stayed at 1 until the whole slice expired, so no wake was sent (BUG-012).
+  p.submit({ id: started.id, answers: [{ id: '1', selected: ['通过'] }] });
+  assert.equal(woke.length, 1, 'the submit after an aborted wait wakes the agent');
+});
+
+test('waitSlice without a signal keeps its old shape', async () => {
+  const p = new BatchReviewPanel({ timeoutMs: 5_000, unrefTimer: false });
+  const started = p.begin({ title: 'T', items: [] });
+  started.promise.catch(() => {});
+  const outcome = await waitSlice(started.promise, 10);
+  assert.deepEqual(outcome, { time: true });
+  p.cancel({ id: started.id });
+});
+
+test('waitSlice returns at once for an already-aborted signal', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const outcome = await waitSlice(new Promise(() => {}), 60_000, controller.signal);
+  assert.deepEqual(outcome, { time: true, aborted: true });
 });

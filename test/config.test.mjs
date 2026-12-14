@@ -15,6 +15,12 @@ import {
   writeFileConfig,
 } from '../lib/config.js';
 
+test('panelTimeoutMs accepts 0 as "no limit" and rejects negatives', () => {
+  assert.deepEqual(normalize({ panelTimeoutMs: 0 }).values, { panelTimeoutMs: 0 });
+  assert.equal(normalize({ panelTimeoutMs: -1 }).errors.length, 1, 'negative is not a limit');
+  assert.equal(LIMITS.panelTimeoutMs.min, 0, '0 must be inside the documented range');
+});
+
 test('normalize keeps valid numbers and reports each bad value', () => {
   assert.deepEqual(normalize({ panelThreshold: 3, maxItems: '7' }).values, { panelThreshold: 3, maxItems: 7 });
   const bad = normalize({ panelThreshold: 0, maxItems: 'x', allowExternalPersist: 'yes' });

@@ -782,6 +782,17 @@ test('a review asked by another session cannot be submitted or cancelled from th
   p.cancel({ id, session: 'sess-a' });
 });
 
+test('timeoutMs 0 disarms the review timeout (unlimited wait)', async () => {
+  const p = new BatchReviewPanel({ timeoutMs: 0, unrefTimer: false });
+  const { id, review } = p.begin({ title: 'T', items: [{ id: '1' }] });
+  review.promise.catch(() => {});
+  assert.equal(review.timer, null, 'no timeout timer when the limit is unlimited');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(review.settled, false, 'the review must not time out by itself');
+  p.submit({ id, answers: [{ id: '1', selected: ['通过'] }] });
+  await review.promise;
+});
+
 test('dispose cancels the waiting review, clears its timer and forgets the last review', async () => {
   const p = panel({ timeoutMs: 60_000 });
   const { promise, review } = p.begin({ title: 'T', items: [] });
@@ -804,4 +815,207 @@ test('dispose cancels the waiting review, clears its timer and forgets the last 
   assert.notEqual(p.recent(second.id), null);
   p.dispose();
   assert.equal(p.recent(second.id), null);
+});
+
+test('a submit with nobody waiting wakes the asking agent', async () => {
+  const p = panel();
+  const woke = [];
+  const agent = { followup: (message) => woke.push(message) };
+  const started = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], agent });
+  p.submit({ id: started.id, answers: [{ id: '1', selected: ['通过'] }] });
+  assert.equal(woke.length, 1, 'the agent was woken once');
+  const message = woke[0];
+  assert.equal(message.role, 'user');
+  assert.deepEqual(message.source, { kind: 'user' });
+  assert.equal(message.content.length, 1);
+  assert.equal(message.content[0].type, 'text');
+  assert.match(message.content[0].text, new RegExp(started.id));
+  assert.match(message.content[0].text, /batch_review/);
+  assert.ok(message.id.startsWith('br-wake-'), 'unique message id');
+  await started.promise;
+});
+
+test('a submit while a caller is still waiting does not wake the agent', async () => {
+  const p = panel();
+  const woke = [];
+  const agent = { followup: (message) => woke.push(message) };
+  const started = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], agent });
+  started.review.waiters = 1;
+  p.submit({ id: started.id, answers: [{ id: '1', selected: ['通过'] }] });
+  assert.equal(woke.length, 0, 'the live caller collects the answer itself');
+  await started.promise;
+});
+
+test('a failing followup does not break the submit', async () => {
+  const warnings = [];
+  const p = panel({ logger: { warn: (text) => warnings.push(text) } });
+  const started = p.begin({
+    title: 'T',
+    items: [{ id: '1', question: 'Q' }],
+    agent: { followup: () => { throw new Error('gone'); } },
+  });
+  assert.deepEqual(p.submit({ id: started.id, answers: [{ id: '1', selected: ['通过'] }] }), { received: 1 });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /followup/);
+  await started.promise;
+});
+
+test('a skip with nobody waiting wakes the asking agent', async () => {
+  const p = panel();
+  const woke = [];
+  const agent = { followup: (message) => woke.push(message) };
+  const started = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], agent });
+  started.promise.catch(() => {});
+  assert.deepEqual(p.cancel({ id: started.id, reason: 'skipped' }), { cancelled: true });
+  assert.equal(woke.length, 1, 'the agent learns the review was skipped');
+  const message = woke[0];
+  assert.equal(message.role, 'user');
+  assert.deepEqual(message.source, { kind: 'user' });
+  assert.match(message.content[0].text, new RegExp(started.id));
+  assert.match(message.content[0].text, /跳过/);
+  assert.ok(message.id.startsWith('br-wake-'), 'unique message id');
+});
+
+test('a skip while a caller is still waiting does not wake the agent', async () => {
+  const p = panel();
+  const woke = [];
+  const agent = { followup: (message) => woke.push(message) };
+  const started = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], agent });
+  started.review.waiters = 1;
+  p.cancel({ id: started.id, reason: 'skipped' });
+  assert.equal(woke.length, 0, 'the live caller sees the rejection itself');
+  await assert.rejects(started.promise, (error) => error.code === 'SKIPPED');
+});
+
+test('a plain cancel rejects with CANCELLED and never wakes', async () => {
+  const p = panel();
+  const woke = [];
+  const agent = { followup: (message) => woke.push(message) };
+  const started = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], agent });
+  p.cancel({ id: started.id });
+  assert.equal(woke.length, 0);
+  await assert.rejects(started.promise, (error) => error.code === 'CANCELLED');
+});
+
+test('a resend whose detail wording changed still reuses the live review (BUG-011)', () => {
+  const p = panel();
+  const first = p.begin({ title: 'T', items: [
+    { id: '1', question: 'Q', detail: '旧措辞' },
+    { id: '2', question: 'R', detail: 'old' },
+  ] });
+  first.promise.catch(() => {});
+  const again = p.begin({ title: 'T', items: [
+    { id: '1', question: 'Q', detail: '新措辞' },
+    { id: '2', question: 'R', detail: 'new' },
+  ] });
+  assert.equal(again.id, first.id, 'a reworded resend is the same review');
+  // A changed title still counts as a different review and is refused with BUSY.
+  assert.throws(
+    () => p.begin({ title: 'T2', items: [{ id: '1', question: 'Q' }] }),
+    (error) => error.code === 'BUSY',
+  );
+  p.cancel({ id: first.id });
+});
+
+test('a BUSY error names the holding review and its session (BUG-011)', () => {
+  const p = panel();
+  const live = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], sessionId: 'sess-a' });
+  live.promise.catch(() => {});
+  assert.throws(
+    () => p.begin({ title: 'Other', items: [{ id: '2', question: 'R' }], sessionId: 'sess-b' }),
+    (error) => error.code === 'BUSY' && error.review_id === live.id && error.session_id === 'sess-a',
+  );
+  p.cancel({ id: live.id, session: 'sess-a' });
+});
+
+test('recent() keeps several settled reviews so a woken caller can still resume (BUG-013)', async () => {
+  const p = panel();
+  const settled = [];
+  for (const name of ['A', 'B', 'C', 'D']) {
+    const started = p.begin({ title: name, items: [] });
+    p.submit({ id: started.id, answers: [{ id: '1', selected: [name] }] });
+    await started.promise;
+    settled.push(started);
+  }
+  assert.equal(p.recent(settled[0].id), null, 'the ring is bounded (capacity 3)');
+  assert.notEqual(p.recent(settled[1].id), null, 'B is still collectable after C and D settled');
+  assert.notEqual(p.recent(settled[2].id), null);
+  assert.notEqual(p.recent(settled[3].id), null);
+  assert.deepEqual(p.recentAnswer(settled[1].id), { answers: [{ id: '1', selected: ['B'] }] });
+  assert.equal(p.lastReview.id, settled[3].id, 'lastReview still names the newest settlement');
+});
+
+test('a submit while the agent is still running steers a wake message into its next step, without cancel (BUG-014)', async () => {
+  const p = panel();
+  const calls = [];
+  const agent = {
+    status: 'running',
+    cancel: () => calls.push(['cancel']),
+    steer: (message) => calls.push(['steer', message]),
+    followup: (message) => calls.push(['followup', message]),
+  };
+  const started = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], agent });
+  p.submit({ id: started.id, answers: [{ id: '1', selected: ['通过'] }] });
+  assert.equal(calls.length, 1, 'only an interjection is sent');
+  assert.equal(calls[0][0], 'steer', 'the running turn receives a next-step interjection');
+  assert.equal(calls[0][1].role, 'user');
+  assert.match(calls[0][1].content[0].text, new RegExp(started.id));
+  assert.match(calls[0][1].content[0].text, /batch_review/);
+  assert.equal(calls.some((entry) => entry[0] === 'cancel'), false, 'the running work is never cancelled');
+  assert.equal(calls.some((entry) => entry[0] === 'followup'), false, 'no stale next-turn followup is queued');
+  await started.promise;
+  // The answer is still in the recent ring for whoever resumes with the id.
+  assert.deepEqual(p.recentAnswer(started.id), { answers: [{ id: '1', selected: ['通过'] }] });
+});
+
+test('a submit wakes an explicitly idle agent with followup, not steer (BUG-014)', async () => {
+  const p = panel();
+  const calls = [];
+  const agent = {
+    status: 'idle',
+    cancel: () => calls.push(['cancel']),
+    steer: (message) => calls.push(['steer', message]),
+    followup: (message) => calls.push(['followup', message]),
+  };
+  const started = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], agent });
+  p.submit({ id: started.id, answers: [{ id: '1', selected: ['通过'] }] });
+  assert.equal(calls.length, 1, 'an idle agent is woken once');
+  assert.equal(calls[0][0], 'followup');
+  await started.promise;
+});
+
+test('a skip while the agent is still running steers the skipped notice, without cancel (BUG-014)', async () => {
+  const p = panel();
+  const calls = [];
+  const agent = {
+    status: 'running',
+    cancel: () => calls.push(['cancel']),
+    steer: (message) => calls.push(['steer', message]),
+    followup: (message) => calls.push(['followup', message]),
+  };
+  const started = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], agent });
+  started.promise.catch(() => {});
+  p.cancel({ id: started.id, reason: 'skipped' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'steer');
+  assert.match(calls[0][1].content[0].text, new RegExp(started.id));
+  assert.match(calls[0][1].content[0].text, /跳过/);
+  assert.equal(calls.some((entry) => entry[0] === 'cancel'), false, 'a skip never cancels the running work');
+  assert.equal(p.recent(started.id).error.code, 'SKIPPED');
+});
+
+test('a submit with a live waiter resolves it directly and sends no interjection (BUG-014)', async () => {
+  const p = panel();
+  const calls = [];
+  const agent = {
+    status: 'running',
+    cancel: () => calls.push(['cancel']),
+    steer: () => calls.push(['steer']),
+    followup: () => calls.push(['followup']),
+  };
+  const started = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], agent });
+  started.review.waiters = 1;
+  p.submit({ id: started.id, answers: [{ id: '1', selected: ['通过'] }] });
+  assert.equal(calls.length, 0, 'the awaiting caller receives the answer itself');
+  await started.promise;
 });

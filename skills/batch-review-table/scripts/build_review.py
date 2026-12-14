@@ -43,6 +43,7 @@ import csv
 import io
 import json
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -252,11 +253,26 @@ def safe_cell(value):
     return text
 
 
-def render_html(data, token=""):
+_PLACEHOLDER = re.compile(r"/\*__(REVIEW_DATA|REVIEW_TOKEN|REVIEW_PATH)__\*/")
+
+
+def render_html(data, token="", path=None):
+    """单遍替换模板占位符。
+
+    替换进去的用户文字不能再次参与替换：否则审查者在标题里写一个字面量
+    ``/*__REVIEW_TOKEN__*/`` 就会被二次替换成真正的令牌（页面里的 JSON 同时
+    被破坏）。re.sub 的替换函数只在本遍扫描原模板，插入结果不再回扫。
+    """
     with open(TEMPLATE, encoding="utf-8") as f:
         tpl = f.read()
-    return (tpl.replace("/*__REVIEW_DATA__*/", js_json(data))
-               .replace("/*__REVIEW_TOKEN__*/", js_json(token)))
+    values = {"REVIEW_DATA": js_json(data), "REVIEW_TOKEN": js_json(token)}
+    if path is not None:
+        values["REVIEW_PATH"] = js_json(os.path.abspath(path))
+
+    def fill(match):
+        return values.get(match.group(1), match.group(0))
+
+    return _PLACEHOLDER.sub(fill, tpl)
 
 
 def render_csv(data):
@@ -405,8 +421,7 @@ def main():
     else:
         out = args.out or os.path.join("review", slug + ".html")
         token = new_token()
-        body = render_html(data, token).replace(
-            "/*__REVIEW_PATH__*/", js_json(os.path.abspath(out)))
+        body = render_html(data, token, path=out)
         tok_paths = token_file_paths(out=out)
         tok_path = tok_paths[0]
         # 顺序不能反：先落 sidecar、再落页面。令牌写不进去就整体失败——

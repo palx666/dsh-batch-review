@@ -60,6 +60,7 @@ export function apply(ctx, rawConfig) {
   const panel = new BatchReviewPanel({
     logger: ctx.logger,
     timeoutMs: config.panelTimeoutMs,
+    waitSliceMs: config.waitSliceMs,
     maxBodyBytes: config.maxBodyBytes,
     virtualThreshold: config.virtualThreshold,
     // The Settings → left-nav ［批阅面板］ section reads and writes these through
@@ -88,6 +89,10 @@ export function apply(ctx, rawConfig) {
         // Panel-side tunables live on the instance, so apply them now instead of
         // asking for a restart.
         panel.timeoutMs = config.panelTimeoutMs;
+        // waitSliceMs is read per call from panel.waitSliceMs: without this line a
+        // slice saved on the Settings page silently stayed at the old value until
+        // the next host restart (BUG-010).
+        panel.waitSliceMs = config.waitSliceMs;
         panel.maxBodyBytes = config.maxBodyBytes;
         panel.virtualThreshold = config.virtualThreshold;
         return { ...config };

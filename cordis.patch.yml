@@ -20,12 +20,19 @@
         # a setting, and small batches fit one screen anyway. Hard ceiling 2000.
         virtualThreshold: 500
         # Base budget for one review to stay on the panel (never an implicit
-        # pass). The effective ceiling is this base plus 6 s per item, capped at
-        # 45 minutes; a larger base here is respected as-is. One tool call only
-        # waits a ~90 s slice and returns {pending:true, review_id}; the caller
-        # resumes with the same id, so a short host execution budget cannot end
-        # the review. 15 minutes is the owner's chosen base.
+        # pass). The effective wait is the larger of this base and one minute per
+        # item, with no separate hard cap; a larger base here is used as-is. One
+        # tool call only waits one slice and returns
+        # {pending:true, review_id}; the caller resumes with the same id, so a
+        # short host execution budget cannot end the review. 15 minutes is the
+        # owner's chosen base.
         panelTimeoutMs: 900000
+        # One call's wait slice, then {pending:true, review_id} and a resume.
+        # Default 110000 = the stock 120 s run_code budget minus 10 s. The host
+        # budget cannot be read from a plugin: raise this only after raising
+        # ptc-runtime timeoutMs / maxTimeoutMs in the same profile. A slice
+        # above the program budget is never reached (the program aborts first).
+        waitSliceMs: 110000
         # Largest panel request body accepted, in bytes. Hard ceiling 128 MB.
         maxBodyBytes: 67108864
         # `persist` is model-supplied: by default it may only write inside the

@@ -851,5 +851,28 @@ class ReviewPageContractTest(unittest.TestCase):
         self.assertIn("focus:", block)
 
 
+class TemplatePlaceholderTest(unittest.TestCase):
+    """审查者提供的文字不能再次触发模板占位符替换。"""
+
+    def test_reviewer_text_cannot_trigger_placeholder_substitution(self):
+        data = {
+            "id": "x",
+            "items": [{
+                "id": 1,
+                "type": "text",
+                "label": "literal /*__REVIEW_TOKEN__*/ and /*__REVIEW_PATH__*/ text",
+                "answer": "also /*__REVIEW_DATA__*/",
+            }],
+        }
+        html = build_review.render_html(data, "S3CRET-TOKEN", path="C:/out/review.html")
+        self.assertEqual(1, html.count("S3CRET-TOKEN"), "the token is substituted only at its own placeholder")
+        self.assertIn("literal /*__REVIEW_TOKEN__*/ and /*__REVIEW_PATH__*/ text", html)
+        self.assertIn("also /*__REVIEW_DATA__*/", html)
+        expected_path = ("const FILE_PATH = "
+                         + build_review.js_json(os.path.abspath("C:/out/review.html")) + ";")
+        self.assertIn(expected_path, html)
+        self.assertNotIn("/*__REVIEW_DATA__*/", html.replace("also /*__REVIEW_DATA__*/", ""))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -317,6 +317,27 @@ test('a panel cancel becomes a cancelled result, not an exception', async () => 
   assert.equal(result.cancel_reason, 'CANCELLED');
 });
 
+test('a panel skip becomes a SKIPPED result with its own wording', async () => {
+  const panel = {
+    available: () => true,
+    begin: () => ({
+      id: 'r2',
+      promise: Promise.reject(Object.assign(new Error('skipped'), { code: 'SKIPPED' })),
+    }),
+  };
+  const ctx = makeCtx(async () => {
+    throw new Error('native card must not be used');
+  });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 5 });
+  const items = Array.from({ length: 5 }, (_, index) => ({ id: index + 1, type: 'confirm' }));
+
+  const result = await tool.execute({ items }, exec);
+  assert.equal(result.cancelled, true);
+  assert.equal(result.cancel_reason, 'SKIPPED');
+  assert.match(result.report_text, /跳过/);
+  assert.doesNotMatch(result.report_text, /未获得答复（/, 'no nested parentheses in the report');
+});
+
 test('a BUSY panel falls back to the native card instead of failing the call', async () => {
   const panel = {
     available: () => true,
@@ -575,20 +596,25 @@ test('a live review gets more total wait as the list grows', async () => {
       wait_ms: 100,
     }, exec);
 
-    // base 15 min + 6 s/item, capped at 45 min: 2 items -> 15m12s, 100 -> 25 min.
-    assert.equal(seen[0], 900000 + 2 * 6000);
-    assert.equal(seen[1], 900000 + 100 * 6000);
+    // The larger of the base (15 min) and 1 min/item: 2 items -> 15 min, 100 -> 100 min.
+    assert.equal(seen[0], 900000);
+    assert.equal(seen[1], 100 * 60000);
   } finally {
     release();
   }
 });
 
-test('the 45-minute cap bounds growth but never overrides a larger configured base', () => {
-  // Growth stops at 45 min...
-  assert.equal(liveWaitMs({ timeoutMs: 900000 }, 1000), 45 * 60 * 1000);
-  // ...but a base the owner configured larger is respected as-is.
-  assert.equal(liveWaitMs({ timeoutMs: 60 * 60 * 1000 }, 100), 60 * 60 * 1000);
-  assert.equal(liveWaitMs({}, 10), 900000 + 10 * 6000);
+test('the wait is the larger of the configured base and one minute per item, with no fixed cap', () => {
+  // 1000 items ask for 1000 min, far past the old 45-minute cap.
+  assert.equal(liveWaitMs({ timeoutMs: 900000 }, 1000), 1000 * 60 * 1000);
+  // The per-item wait can also exceed a configured base: 100 items ask for 100
+  // min even when the base is 60 min, because the larger of the two wins.
+  assert.equal(liveWaitMs({ timeoutMs: 60 * 60 * 1000 }, 100), 100 * 60 * 1000);
+  // A base larger than the per-item wait wins: 10 items ask for 10 min.
+  assert.equal(liveWaitMs({ timeoutMs: 60 * 60 * 1000 }, 10), 60 * 60 * 1000);
+  // The default base covers short lists.
+  assert.equal(liveWaitMs({}, 10), 900000);
+  assert.equal(liveWaitMs({ timeoutMs: 0 }, 1), Infinity, '0 = no total wait limit');
 });
 
 test('resending the same items while the panel waits reuses the review instead of degrading', async () => {
@@ -675,7 +701,7 @@ test('a live panel returns pending with a review_id when the slice expires', asy
     const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
 
     const first = await tool.execute(
-      { title: 'T', items: [{ id: 1, type: 'confirm' }], wait_ms: 1000 },
+      { title: 'T', items: [{ id: 1, type: 'confirm', label: '保留标题' }], wait_ms: 1000 },
       exec,
     );
     assert.equal(first.pending, true);
@@ -693,10 +719,40 @@ test('a live panel returns pending with a review_id when the slice expires', asy
     assert.equal(resumed.pending, false);
     assert.equal(resumed.review_id, first.review_id);
     assert.equal(resumed.items[0].verdict, '通过');
+    assert.equal(resumed.items[0].title, '保留标题', 'a resumed review keeps the original title');
     assert.equal(resumed.summary.filled, 1);
   } finally {
     release();
   }
+});
+
+test('a panel timeout says the wait window expired instead of a generic abort', async () => {
+  // A stub whose review is already rejected with PANEL_TIMEOUT: the real panel's
+  // begin() deadline is the review's own wait (the base or 1 min per item), which
+  // a short wait_ms slice cannot change.
+  const panel = {
+    available: () => true,
+    known: () => true,
+    begin: () => ({
+      id: 'br-timeout',
+      promise: Promise.reject(Object.assign(new Error('timeout'), { code: 'PANEL_TIMEOUT' })),
+      review: { id: 'br-timeout', title: 'T', items: [{ id: '1', question: '标题' }] },
+    }),
+    peek: () => null,
+    recent: () => null,
+  };
+  const tool = makeBatchReviewTool(makeCtx(async () => {
+    throw new Error('native card must not be used');
+  }), { panel, panelThreshold: 1 });
+
+  const result = await tool.execute(
+    { title: 'T', items: [{ id: 1, type: 'confirm', label: '标题' }], wait_ms: 1000 },
+    exec,
+  );
+  assert.equal(result.cancelled, true);
+  assert.equal(result.cancel_reason, 'PANEL_TIMEOUT');
+  assert.match(result.report_text, /等待窗口耗尽/, 'the report names the real cause');
+  assert.match(result.report_text, /续等/, 'and the usual cause: no resume');
 });
 
 test('resuming an unknown review id fails with a clear error', async () => {
@@ -780,19 +836,21 @@ test('apply wraps every panel route with the host admission fence', async () => 
 
   // The host fence answers first: a rejected request never reaches the panel's
   // own handler (a writeHead here would mean the route handler ran).
-  const blocked = {
-    statusCode: 0,
-    ended: false,
-    writeHead() {
-      throw new Error('the route handler must not run for a rejected request');
-    },
-    end() {
-      this.ended = true;
-    },
-  };
-  await registered[0].handler({ headers: { origin: 'https://evil.example' } }, blocked);
-  assert.equal(blocked.statusCode, 403);
-  assert.equal(blocked.ended, true);
+  for (const definition of registered) {
+    const blocked = {
+      statusCode: 0,
+      ended: false,
+      writeHead() {
+        throw new Error('the route handler must not run for a rejected request on ' + definition.path);
+      },
+      end() {
+        this.ended = true;
+      },
+    };
+    await definition.handler({ headers: { origin: 'https://evil.example' } }, blocked);
+    assert.equal(blocked.statusCode, 403, definition.path + ' is fenced');
+    assert.equal(blocked.ended, true, definition.path + ' ends a rejected request');
+  }
 
   // An admitted request falls through to the panel route: GET /state answers 200.
   let wrote = null;
@@ -801,4 +859,228 @@ test('apply wraps every panel route with the host admission fence', async () => 
     { statusCode: 0, writeHead(status) { wrote = status; }, end() {} },
   );
   assert.equal(wrote, 200);
+});
+
+test('a host abort ends the wait at once, returns the review_id and lets a later submit wake the agent (BUG-012)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const woke = [];
+  const agent = { session: { id: 'sess-a', cwd: '' }, cwd: '', followup: (message) => woke.push(message) };
+  const ctx = makeCtx(async () => {
+    throw new Error('native card must not be used');
+  });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  const running = tool.execute(
+    { title: 'T', items: [{ id: 1, type: 'confirm', op: 'A' }], wait_ms: 60000 },
+    { agent, signal: controller.signal },
+  );
+  // Wait until the tool is genuinely parked on the review, then abort like the
+  // host does when a permission preset switch invalidates the PTC environment.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  controller.abort();
+  const result = await running;
+  assert.ok(Date.now() - startedAt < 5000, 'the aborted wait did not run to the 60 s slice');
+  assert.equal(result.pending, true);
+  assert.ok(result.review_id, 'the review_id is handed back even on the abort path');
+  assert.equal(panel.peek(result.review_id).waiters, 0, 'the waiter count dropped immediately');
+  panel.submit({ id: result.review_id, session: 'sess-a', answers: [{ id: '1', selected: ['通过'] }] });
+  assert.equal(woke.length, 1, 'submit after the aborted wait wakes the asking agent');
+});
+
+test('a same-session BUSY returns the holder review_id instead of falling back to cards (BUG-011)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const live = panel.begin({
+    title: 'T',
+    items: [{ id: '1', question: 'Q' }],
+    sessionId: 'sess-a',
+    agent: { session: { id: 'sess-a' }, cwd: '' },
+    timeoutMs: 30000,
+  });
+  live.promise.catch(() => {});
+  const ctx = makeCtx(async () => {
+    throw new Error('native card must not be used');
+  });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const agent = { session: { id: 'sess-a', cwd: '' }, cwd: '' };
+  const result = await tool.execute(
+    { title: '另一个批阅', items: [{ id: 1, type: 'confirm', op: 'B' }], wait_ms: 1000 },
+    { agent, signal: new AbortController().signal },
+  );
+  assert.equal(result.pending, true);
+  assert.equal(result.busy, true);
+  assert.equal(result.surface, 'panel');
+  assert.equal(result.degraded, false);
+  assert.equal(result.review_id, live.id, 'the holder id comes back so the caller can resume');
+  assert.match(result.report_text, new RegExp(live.id));
+  panel.cancel({ id: live.id, session: 'sess-a' });
+});
+
+test('a BUSY holder from another session is not handed to the caller and still degrades to cards (BUG-011)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const live = panel.begin({
+    title: 'T',
+    items: [{ id: '1', question: 'Q' }],
+    sessionId: 'sess-a',
+    agent: { session: { id: 'sess-a' }, cwd: '' },
+    timeoutMs: 30000,
+  });
+  live.promise.catch(() => {});
+  const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const agent = { session: { id: 'sess-b', cwd: '' }, cwd: '' };
+  const result = await tool.execute(
+    { title: '另一个批阅', items: [{ id: 1, type: 'confirm', op: 'B' }], wait_ms: 1000 },
+    { agent, signal: new AbortController().signal },
+  );
+  assert.equal(result.surface, 'cards');
+  assert.equal(result.degraded, true);
+  assert.equal(result.review_id, undefined, "another session's review id is not exposed");
+  panel.cancel({ id: live.id, session: 'sess-a' });
+});
+
+
+test('a resumed review keeps the original item types in its rows', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const ctx = makeCtx(async () => { throw new Error('native card must not be used'); });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const agent = { session: { id: 'sess-types', cwd: '' }, cwd: '', status: 'idle' };
+  const run = { agent, signal: new AbortController().signal };
+  const first = await tool.execute({
+    title: 'T',
+    items: [
+      { id: 1, type: 'text', label: '说明' },
+      { id: 2, type: 'confirm', label: '确认' },
+      { id: 3, type: 'scale', label: '评分', min: 1, max: 3 },
+      { id: 4, type: 'bool', label: '开关' },
+      { id: 5, type: 'choice', label: '选一个', options: [{ t: '甲' }, { t: '乙' }] },
+    ],
+    wait_ms: 1000,
+  }, run);
+  assert.equal(first.pending, true);
+  panel.submit({
+    id: first.review_id,
+    session: 'sess-types',
+    answers: [
+      { id: '1', custom: '备注' },
+      { id: '2', selected: ['通过'] },
+      { id: '3', selected: ['2'] },
+      { id: '4', selected: ['是'] },
+      { id: '5', selected: ['甲'] },
+    ],
+  });
+  const resumed = await tool.execute({ review_id: first.review_id }, run);
+  assert.deepEqual(
+    resumed.items.map((row) => [row.id, row.type, row.filled]),
+    [['1', 'text', true], ['2', 'confirm', true], ['3', 'scale', true], ['4', 'bool', true], ['5', 'choice', true]],
+  );
+  assert.equal(resumed.items[0].note, '备注');
+  assert.equal(resumed.items[1].verdict, '通过');
+});
+
+test('a live review that is skipped while being resumed returns a cancelled result', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const ctx = makeCtx(async () => { throw new Error('native card must not be used'); });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const agent = { session: { id: 'sess-resume-skip', cwd: '' }, cwd: '', status: 'idle' };
+  const run = { agent, signal: new AbortController().signal };
+  const first = await tool.execute(
+    { title: 'T', items: [{ id: 1, type: 'confirm', op: 'A' }], wait_ms: 1000 },
+    run,
+  );
+  assert.equal(first.pending, true);
+  const resuming = tool.execute({ review_id: first.review_id, wait_ms: 5000 }, run);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  panel.cancel({ id: first.review_id, session: 'sess-resume-skip', reason: 'skipped' });
+  const result = await resuming;
+  assert.equal(result.cancelled, true, 'a skip during a resume is a structured result, not an exception');
+  assert.equal(result.cancel_reason, 'SKIPPED');
+  assert.equal(result.pending, false);
+  assert.equal(result.review_id, first.review_id);
+  assert.deepEqual(result.items, []);
+  assert.match(result.report_text, /跳过/);
+});
+
+test('a warm panel awaiting the pickup window counts as a waiter and does not steer the agent', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  panel.lastPoll = Date.now() - 60000; // known, but its presence window has lapsed
+  assert.equal(panel.available(), false);
+  const steered = [];
+  const agent = {
+    session: { id: 'sess-warm', cwd: '' }, cwd: '', status: 'running',
+    steer: (message) => steered.push(message),
+    followup: (message) => steered.push(message),
+  };
+  const ctx = makeCtx(async () => { throw new Error('native card must not be used'); });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const running = tool.execute(
+    { title: 'T', items: [{ id: 1, type: 'confirm', label: '确认' }] },
+    { agent, signal: new AbortController().signal },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const live = panel.peek(panel.current.id);
+  assert.equal(live.waiters, 1, 'the pickup wait is a live waiter while it awaits the promise');
+  panel.submit({ id: live.id, session: 'sess-warm', answers: [{ id: '1', selected: ['通过'] }] });
+  const result = await running;
+  assert.equal(result.surface, 'panel');
+  assert.equal(result.summary.filled, 1);
+  assert.equal(steered.length, 0, 'the caller received the verdicts directly, so no wake was sent');
+  assert.equal(live.waiters, 0);
+});
+
+test('a warm panel that times out falls back to cards without a dead review_id', async () => {
+  const panel = {
+    available: () => false,
+    known: () => true,
+    begin: () => ({
+      id: 'br-warm-timeout',
+      promise: Promise.reject(Object.assign(new Error('timeout'), { code: 'PANEL_TIMEOUT' })),
+      review: { id: 'br-warm-timeout', title: 'T', items: [{ id: '1', question: 'Q' }] },
+    }),
+  };
+  const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const result = await tool.execute(
+    { title: 'T', items: [{ id: 1, type: 'confirm', label: '标题' }] },
+    { agent: { session: { id: 'sess-warm-timeout' }, cwd: '' }, signal: new AbortController().signal },
+  );
+  assert.equal(result.surface, 'cards');
+  assert.equal(result.degraded, true);
+  assert.equal(result.surface_reason, 'panel-unreachable');
+  assert.equal(result.cancelled, false);
+  assert.equal(result.review_id, undefined, 'the timed-out panel review must not be handed back as resumable');
+  assert.equal(result.items[0].verdict, '通过');
+});
+test('a settled review cannot be resumed from another session either', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const ctx = makeCtx(async () => { throw new Error('native card must not be used'); });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const runA = {
+    agent: { session: { id: 'sess-owner', cwd: '' }, cwd: '', status: 'idle' },
+    signal: new AbortController().signal,
+  };
+  const first = await tool.execute(
+    { title: 'T', items: [{ id: 1, type: 'confirm', op: 'A' }], wait_ms: 1000 },
+    runA,
+  );
+  panel.submit({ id: first.review_id, session: 'sess-owner', answers: [{ id: '1', selected: ['通过'] }] });
+  const runB = {
+    agent: { session: { id: 'sess-intruder', cwd: '' }, cwd: '', status: 'idle' },
+    signal: new AbortController().signal,
+  };
+  await assert.rejects(
+    tool.execute({ review_id: first.review_id }, runB),
+    (error) => /另一个会话|another session/.test(String(error.message)),
+    'the session boundary applies to settled reviews as well as live ones',
+  );
+  // The owner still collects the verdicts with the same id.
+  const owned = await tool.execute({ review_id: first.review_id }, runA);
+  assert.equal(owned.items[0].verdict, '通过');
 });

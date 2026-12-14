@@ -44,13 +44,13 @@ Settings → left-nav Batch review has three basic settings:
 |---|---|---|---|
 | Panel threshold | 1 | 1–100 | Item count from which the panel takes over; the default 1 means everything uses the panel — set it to 2+ to send small batches to DSH's own question card |
 | Item cap | 100 | 1–500 | Most items in one review; above that the call is rejected with a split-the-batch message and nothing renders |
-| Timeout (ms) | 15 min | 1 s – 24 h | Base budget for one review to stay on the panel; the effective ceiling is this base plus 6 s per item, capped at 45 min (about 25 min in practice at the default 100-item cap; a larger configured base is respected). A timeout comes back as cancelled (never a pass). One tool call waits only ~90 s, then returns `pending: true` + `review_id`; call again to resume |
+| Timeout (minutes) | 15 min | 0–1440 min | Base budget for one review to stay on the panel; **0 = no limit** (the review never times out and can be resumed indefinitely). Otherwise the effective wait is the larger of this base and one minute per item (about 100 min at the default cap of 100 items), with no separate hard cap. A timeout comes back as cancelled (never a pass). **A slice is not the total wait**: one tool call waits 110 s by default (Settings → Advanced → "Wait slice per call"), then returns `pending: true` + `review_id`; call again to resume, and `wait_ms` can only raise it inside that ceiling. The plugin cannot read the host's `run_code` budget: a slice above the program budget is never reached because the program is aborted first, so raise `ptc-runtime` `timeoutMs` / `maxTimeoutMs` before raising the slice |
 
-Under **Advanced** there are also `virtualThreshold`, `maxBodyBytes`, `allowExternalPersist` and `injectRoutingRule` (whether the routing rule is injected into the system prompt). These **rarely need changing**; check the effect before you touch them.
+Under **Advanced** there are also `waitSliceMs` (per-call wait slice, 110000 ms by default), `virtualThreshold`, `maxBodyBytes`, `allowExternalPersist` and `injectRoutingRule` (whether the routing rule is injected into the system prompt). These **rarely need changing**; check the effect before you touch them — a `waitSliceMs` above the host `run_code` budget never takes effect because the program is aborted first.
 
 ## Install
 
-**Requirements**: DeepSeek Harness `>=0.2.1-rc.3 <0.2.2 || >=0.2.2-rc.1 <=0.2.2 || >=0.2.3-alpha.1 <=0.2.3`, Node.js `>=20`. No runtime dependencies, no build step — plain ESM.
+**Requirements**: DeepSeek Harness `>=0.2.1-rc.3 <0.2.2 || >=0.2.2-rc.1 <=0.2.2 || >=0.2.3-alpha.1 <0.2.4 || >=0.3.0-alpha.1 <=0.3.0`, Node.js `>=20`. No runtime dependencies, no build step — plain ESM.
 
 ```sh
 # the current release (recommended for reproducibility; the tag points at the shipped commit)

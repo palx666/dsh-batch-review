@@ -122,18 +122,25 @@ Pass every item in one call:
 - the tool waits for the user to click — **do not call it twice**, send every item
   in one call;
 - returned `pending: true`: the panel is still open; only this call's **wait
-  slice** expired (~90 s). It is neither a failure nor a pass, and nothing the
+  slice** expired (110 s by default; Settings → Batch review → Advanced changes it).
+  It is neither a failure nor a pass, and nothing the
   user typed is lost. You **must** keep the `review_id` where the next call can
   reach it (a program variable, the next call's arguments, a file), then resume
   with it — `batch_review({ "review_id": "<the kept review_id>" })` (no items) —
   until `pending` is `false`. **Never resend the same items**: a resend is not a
   resume. The panel does reuse the live review when the same title + items come
   back, but that is a safety net, not the protocol;
-- inside `run_code`, set the program `timeoutMs` to **>= 900000**, or make one
-  `batch_review` call per program; the default 2-minute budget ends the wait early
-  (the review survives and a resumed call collects it). When the budget cannot be
-  raised, pass `wait_ms` (e.g. 60000) so the call returns `pending` inside it and
-  resume with `review_id` — do not squeeze the whole wait into 2 minutes;
+- **a slice is one call's wait, not the review total**: without `wait_ms` one call
+  waits one configured slice (**110 s** by default; Settings → Batch review → Advanced
+  changes it), then returns `pending` for a resume. The ceiling is max(300 s, review
+  total); a longer `wait_ms` is cut and the `pending` report names both the requested
+  and the actual wait. The plugin cannot read the host `run_code` budget: a slice above
+  the program budget is never reached because the program is aborted first, so keep it
+  under your own budget (e.g. **60000** for a 2-minute step);
+- the total limit is set in **minutes** in Settings (15 by default); **0 = no limit**,
+  so the review never times out on its own and can be resumed indefinitely; a direct
+  call (outside `run_code`) that wants to wait the whole review out may set `wait_ms` to
+  the review total;
 - returned `items[].filled`: `false` = the user took no position, **ask again; it
   is never a pass**;
 - returned `cancelled: true`: the session was interrupted/cancelled, **there are
@@ -162,8 +169,12 @@ Pass every item in one call:
 6. **Write the prose first, then the panel**: before calling or resuming
    `batch_review`, say in the same turn what you are asking and why; the surface
    shows only the panel, so a call with no prose leaves the turn blank.
-7. **Resume on `pending`**: keep the `review_id` and resume with that same id;
-   never resend the same items — a resend is not a resume.
+7. **Resume on `pending`, never stop the turn**: keep the `review_id` and resume
+   with that same id until you have the verdicts or the user explicitly cancels; never
+   resend the same items — a resend is not a resume. Do not interleave other tool calls
+   while waiting (write files or query data after the verdicts arrive), and when the
+   `run_code` budget is exhausted, issue the next resume call immediately instead of
+   ending the turn.
 
 ## Fallback: the HTML review page
 
