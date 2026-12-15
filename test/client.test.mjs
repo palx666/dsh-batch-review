@@ -430,3 +430,32 @@ test('A4 polish: notice keys separate two reviews in the same session so one dis
   assert.equal(noticeKey({ ...first }), noticeKey(first));
   assert.equal(noticeKey(null), '');
 });
+
+test('A4 polish: ignoring a cross-session notice hides only that review, not the next one', () => {
+  const module = loadModule();
+  const waiting = [
+    { session_id: 'sess-b', title: 'old', count: 1, queued: false, ahead: 0, created_at: '2026-12-15T10:00:00.000Z' },
+    { session_id: 'sess-c', title: 'new', count: 1, queued: true, ahead: 1, created_at: '2026-12-15T10:02:00.000Z' },
+  ];
+  const own = [{ title: 'own', ahead: 1, created_at: '2026-12-15T10:01:00.000Z' }];
+  const dismissed = new Set([module.__test.noticeKey(waiting[1])]);
+  assert.deepEqual(
+    module.__test.visibleNoticeEntries(own, waiting, dismissed).map(({ entry }) => entry.title),
+    ['own', 'old'],
+    'newest first with the ignored review removed; the own queue note is never hidden',
+  );
+  const newer = [{ ...waiting[1], created_at: '2026-12-15T10:03:00.000Z' }];
+  assert.ok(
+    module.__test.visibleNoticeEntries(own, newer, dismissed).some(({ entry }) => entry.title === 'new'),
+    'a newer review from the same session starts visible again',
+  );
+});
+
+test('A4 polish: dismissed notice keys survive a tab reload via sessionStorage', () => {
+  withSessionStorage(() => {
+    const module = loadModule();
+    module.__test.saveDismissedKeys(['a', 'b']);
+    assert.deepEqual(module.__test.loadDismissedKeys(), ['a', 'b']);
+    assert.deepEqual(loadModule().__test.loadDismissedKeys(), ['a', 'b']);
+  });
+});
