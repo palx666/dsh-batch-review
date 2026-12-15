@@ -58,10 +58,10 @@ Agent → batch_review({ title, items: [6 条] })
 
 ```sh
 # 装当前发布版（推荐，可复现；tag 指向与本地一致的提交）
-dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.1.3
+dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.2.0
 
 # 或钉住 tarball
-dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/archive/refs/tags/v1.1.3.tar.gz
+dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/archive/refs/tags/v1.2.0.tar.gz
 ```
 
 > `main` 分支可能落后于 tag（发布流程是先提交、再打 tag）；直接写 `github:palx666/dsh-batch-review` 装到的是 `main` 的现状，不保证是最新发布。市场条目若用 tarball，以 Release 附件为准。
@@ -158,7 +158,7 @@ python skills/batch-review-table/scripts/collect_server.py   # 然后用浏览�
 
 ```sh
 # 升级：装新 tag（先看 CHANGELOG）
-dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.1.3
+dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.2.0
 
 # 卸载
 dsh plugin --profile <profile> remove dsh-batch-review

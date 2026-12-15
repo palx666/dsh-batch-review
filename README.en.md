@@ -58,10 +58,10 @@ Under **Advanced** there are also `waitSliceMs` (per-call wait slice, 110000 ms 
 
 ```sh
 # the current release (recommended for reproducibility; the tag points at the shipped commit)
-dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.1.3
+dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.2.0
 
 # or the pinned tarball
-dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/archive/refs/tags/v1.1.3.tar.gz
+dsh plugin --profile <profile> add https://github.com/palx666/dsh-batch-review/archive/refs/tags/v1.2.0.tar.gz
 ```
 
 > `main` may lag behind the tags (the release flow commits first, then tags); installing `github:palx666/dsh-batch-review` without a ref gets whatever `main` currently is, not necessarily the latest release. If the marketplace entry uses a tarball, the Release asset is authoritative.
@@ -158,7 +158,7 @@ python skills/batch-review-table/scripts/collect_server.py   # then open review/
 
 ```sh
 # upgrade: install the new tag (read the CHANGELOG first)
-dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.1.3
+dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.2.0
 
 # uninstall
 dsh plugin --profile <profile> remove dsh-batch-review
