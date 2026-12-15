@@ -1150,7 +1150,7 @@ test('A4 a different-session review becomes active beside an existing panel inst
   const stateB = panel.state('sess-queue-b');
   assert.equal(stateB.pending.id, pendingB.review_id, 'B is already the active review of its own session');
   assert.deepEqual(stateB.queued, []);
-  assert.deepEqual(stateB.waiting, [{ session_id: 'sess-queue-a', title: 'A', count: 1, queued: false, ahead: 0, created_at: new Date(liveA.review.createdAt).toISOString(), created_seq: liveA.review.createdSeq }]);
+  assert.deepEqual(stateB.waiting, [{ review_id: liveA.id, session_id: 'sess-queue-a', title: 'A', count: 1, queued: false, ahead: 0, created_at: new Date(liveA.review.createdAt).toISOString(), created_seq: liveA.review.createdSeq }]);
   assert.equal(panel.state('sess-queue-a').pending.id, liveA.id, 'A stays active in its session');
   panel.submit({ id: pendingB.review_id, session: 'sess-queue-b', answers: [{ id: '1', selected: ['通过'] }] });
   const result = await tool.execute({ review_id: pendingB.review_id }, runB);
@@ -1400,4 +1400,61 @@ test('A28 the reviews entry is gated on visible assistant prose as well', async 
     (error) => error.code === 'PROSE_REQUIRED',
   );
   assert.equal(panel.state('sess-multi-prose').pending, null);
+});
+
+test('BUG-015 a subagent caller is refused before any panel or native card is created', async () => {
+  const calls = [];
+  const panel = {
+    available() { calls.push('available'); return true; },
+    known() { calls.push('known'); return true; },
+    peek() { calls.push('peek'); return null; },
+    begin() { calls.push('begin'); throw new Error('must not begin'); },
+  };
+  let asked = 0;
+  const ctx = makeCtx(async () => { asked += 1; return { answers: [] }; });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const agent = {
+    session: { id: 'sess-child', cwd: '', header: { origin: 'subagent', parentSession: 'sess-parent' } },
+    cwd: '',
+  };
+  const run = { agent, signal: new AbortController().signal };
+  for (const args of [
+    { title: 'T', items: [{ id: 1, type: 'confirm', label: 'Q' }] },
+    { reviews: [{ title: 'T', items: [{ id: 1, type: 'confirm', label: 'Q' }] }] },
+    { review_id: 'br-whatever' },
+  ]) {
+    await assert.rejects(tool.execute(args, run), (error) => {
+      assert.equal(error.code, 'DELEGATED_CALLER');
+      assert.match(error.message, /最终结果/);
+      assert.match(error.message, /没有创建批阅/);
+      return true;
+    });
+  }
+  assert.deepEqual(calls, [], 'the panel is never consulted for a subagent');
+  assert.equal(asked, 0, 'the native card is never used either');
+  await assert.rejects(
+    tool.execute({ title: 'T', items: [{ id: 1, type: 'confirm' }], lang: 'en' }, run),
+    (error) => error.code === 'DELEGATED_CALLER' && /child agent's final result/.test(error.message) && /No review was created/.test(error.message),
+  );
+  assert.deepEqual(calls, []);
+});
+
+test('BUG-015 a caller without the subagent origin still uses the native card', async () => {
+  for (const header of [undefined, { origin: 'user' }]) {
+    let asked = 0;
+    const ctx = makeCtx(async () => {
+      asked += 1;
+      return { answers: [{ id: '1', selected: ['通过'] }] };
+    });
+    const tool = makeBatchReviewTool(ctx);
+    const session = header === undefined
+      ? { id: 'sess-normal', cwd: '' }
+      : { id: 'sess-normal', cwd: '', header };
+    const result = await tool.execute(
+      { title: 'T', items: [{ id: 1, type: 'confirm', label: 'Q' }] },
+      { agent: { session, cwd: '' }, signal: new AbortController().signal },
+    );
+    assert.equal(asked, 1);
+    assert.equal(result.items[0].verdict, '通过');
+  }
 });

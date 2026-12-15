@@ -1003,11 +1003,11 @@ test('A4 different sessions each get their own active review instead of queueing
   assert.notEqual(a.id, b.id);
   const sa = p.state('sess-a');
   assert.equal(sa.pending.id, a.id);
-  assert.deepEqual(sa.waiting, [{ session_id: 'sess-b', title: 'B', count: 2, queued: false, ahead: 0, created_at: new Date(b.review.createdAt).toISOString(), created_seq: b.review.createdSeq }]);
+  assert.deepEqual(sa.waiting, [{ review_id: b.id, session_id: 'sess-b', title: 'B', count: 2, queued: false, ahead: 0, created_at: new Date(b.review.createdAt).toISOString(), created_seq: b.review.createdSeq }]);
   assert.deepEqual(sa.queued, []);
   const sb = p.state('sess-b');
   assert.equal(sb.pending.id, b.id, 'another session pops up normally instead of waiting behind A');
-  assert.deepEqual(sb.waiting, [{ session_id: 'sess-a', title: 'A', count: 1, queued: false, ahead: 0, created_at: new Date(a.review.createdAt).toISOString(), created_seq: a.review.createdSeq }]);
+  assert.deepEqual(sb.waiting, [{ review_id: a.id, session_id: 'sess-a', title: 'A', count: 1, queued: false, ahead: 0, created_at: new Date(a.review.createdAt).toISOString(), created_seq: a.review.createdSeq }]);
   assert.deepEqual(sb.queued, []);
   assert.equal(p.activeReviews().length, 2);
   p.submit({ id: a.id, session: 'sess-a', answers: [{ id: '1', selected: ['通过'] }] });
@@ -1172,5 +1172,26 @@ test('A4 polish: state notices expose a monotonic created_seq for same-milliseco
     p.cancel({ id: a.id, session: 'sess-seq' });
     p.cancel({ id: b.id, session: 'sess-seq' });
     p.cancel({ id: c.id, session: 'sess-seq' });
+  }
+});
+
+test('BUG-016 state notices expose the stable review_id across queue promotion', async () => {
+  const p = panel({ timeoutMs: 5000 });
+  const a = p.begin({ title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-a' });
+  const b = p.begin({ title: 'B', items: [{ id: '1', question: 'QB' }], sessionId: 'sess-a', queue: true });
+  b.promise.catch(() => {});
+  try {
+    assert.equal(p.state('sess-a').queued[0].review_id, b.id, 'own queue notices carry their review id');
+    const waiting = p.state('sess-b').waiting;
+    assert.deepEqual(waiting.map((entry) => entry.review_id), [a.id, b.id]);
+    const before = waiting.find((entry) => entry.review_id === b.id);
+    assert.equal(before.queued, true);
+    p.submit({ id: a.id, session: 'sess-a', answers: [{ id: '1', selected: ['通过'] }] });
+    await a.promise;
+    const after = p.state('sess-b').waiting.find((entry) => entry.review_id === b.id);
+    assert.equal(after.queued, false, 'the queued review was promoted');
+    assert.equal(after.review_id, before.review_id, 'promotion changes position, not identity');
+  } finally {
+    p.cancel({ id: b.id, session: 'sess-a' });
   }
 });

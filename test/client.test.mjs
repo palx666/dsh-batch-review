@@ -473,3 +473,76 @@ test('A4 polish: same-millisecond notices sort by created_seq (newest last-creat
     'identical Date.now() timestamps fall back to the monotonic sequence',
   );
 });
+
+test('BUG-016: noticeKey is the review id, stable across display fields and queue changes', () => {
+  const module = loadModule();
+  const noticeKey = module.__test.noticeKey;
+  const base = { review_id: 'br-abc-1', session_id: 'sess-a', title: 'T', count: 1, queued: false, ahead: 0, created_at: '2026-12-15T10:00:00.000Z', created_seq: 12 };
+  assert.equal(noticeKey(base), 'review:br-abc-1');
+  assert.equal(noticeKey({ ...base, created_at: '2026-12-15T10:03:00.000Z', created_seq: 99, title: 'renamed', queued: true, ahead: 2 }), 'review:br-abc-1');
+  assert.notEqual(noticeKey({ ...base, review_id: 'br-abc-2' }), noticeKey(base));
+  assert.equal(noticeKey(null), '');
+});
+
+test('BUG-016: dismissals saved with old composite keys still hide the same notice', () => {
+  const module = loadModule();
+  const entry = { review_id: 'br-old-1', session_id: 'sess-b', title: 'T', count: 1, queued: false, ahead: 0, created_at: '2026-12-15T10:00:00.000Z', created_seq: 7 };
+  const [withSeq, withoutSeq] = module.__test.legacyNoticeKeys(entry);
+  assert.equal(withSeq, 'sess-b|2026-12-15T10:00:00.000Z|7|T');
+  assert.equal(withoutSeq, 'sess-b|2026-12-15T10:00:00.000Z|T');
+  for (const oldKey of [withSeq, withoutSeq]) {
+    assert.deepEqual(module.__test.visibleNoticeEntries([], [entry], new Set([oldKey])), [], 'old dismissal honoured');
+  }
+  const renamed = { ...entry, review_id: 'br-old-2', title: 'another review' };
+  assert.equal(module.__test.visibleNoticeEntries([], [renamed], new Set([withSeq, withoutSeq])).length, 1);
+});
+
+test('BUG-016: ignoring a notice survives a queue change and a fresh module load (tab reload)', () => {
+  withSessionStorage(() => {
+    const first = loadModule();
+    const entry = { review_id: 'br-reload-1', session_id: 'sess-b', title: 'T', count: 1, queued: false, ahead: 0, created_at: '2026-12-15T10:00:00.000Z', created_seq: 7 };
+    assert.equal(first.__test.rememberDismissedNotice(entry), true);
+    assert.deepEqual([...first.__test.dismissedSnapshot()], ['review:br-reload-1']);
+    const moved = { ...entry, queued: true, ahead: 2, created_seq: 44 };
+    assert.deepEqual(first.__test.visibleNoticeEntries([], [moved], first.__test.dismissedSnapshot()), []);
+    const reloaded = loadModule();
+    assert.deepEqual(reloaded.__test.visibleNoticeEntries([], [moved], reloaded.__test.dismissedSnapshot()), []);
+    assert.deepEqual(reloaded.__test.loadDismissedKeys(), ['review:br-reload-1']);
+    const other = { ...entry, review_id: 'br-reload-2', created_at: '2026-12-15T10:01:00.000Z' };
+    assert.equal(reloaded.__test.visibleNoticeEntries([], [other], reloaded.__test.dismissedSnapshot()).length, 1);
+  });
+});
+
+test('BUG-016: a dismissal survives a dock remount even when sessionStorage cannot be written', () => {
+  const had = Object.prototype.hasOwnProperty.call(globalThis, 'sessionStorage');
+  const previous = globalThis.sessionStorage;
+  globalThis.sessionStorage = {
+    getItem() { throw new Error('storage blocked'); },
+    setItem() { throw new Error('storage blocked'); },
+  };
+  try {
+    const module = loadModule();
+    const entry = { review_id: 'br-remount-1', session_id: 'sess-b', title: 'T', count: 1, queued: false, ahead: 0, created_at: '2026-12-15T10:00:00.000Z', created_seq: 7 };
+    assert.equal(module.__test.rememberDismissedNotice(entry), true);
+    assert.equal(module.__test.rememberDismissedNotice(entry), false, 'dismissal is idempotent');
+    const snapshot = module.__test.dismissedSnapshot();
+    assert.equal(snapshot.has('review:br-remount-1'), true);
+    assert.deepEqual(module.__test.visibleNoticeEntries([], [entry], snapshot), []);
+  } finally {
+    if (had) globalThis.sessionStorage = previous;
+    else delete globalThis.sessionStorage;
+  }
+});
+
+test('BUG-016: dismissing by review id clears the matching legacy alias keys', () => {
+  withSessionStorage((store) => {
+    const module = loadModule();
+    const entry = { review_id: 'br-clean-1', session_id: 'sess-b', title: 'T', count: 1, queued: false, ahead: 0, created_at: '2026-12-15T10:00:00.000Z', created_seq: 7 };
+    const [withSeq, withoutSeq] = module.__test.legacyNoticeKeys(entry);
+    module.__test.saveDismissedKeys([withSeq, withoutSeq]);
+    const fresh = loadModule();
+    assert.equal(fresh.__test.rememberDismissedNotice(entry), true);
+    assert.deepEqual([...fresh.__test.dismissedSnapshot()], ['review:br-clean-1']);
+    assert.deepEqual(JSON.parse(store.get('dsh-batch-review:notices-dismissed')), ['review:br-clean-1']);
+  });
+});
