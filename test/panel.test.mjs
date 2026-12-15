@@ -1153,3 +1153,24 @@ test('a submit with a live waiter resolves it directly and sends no interjection
   assert.equal(calls.length, 0, 'the awaiting caller receives the answer itself');
   await started.promise;
 });
+
+test('A4 polish: state notices expose a monotonic created_seq for same-millisecond reviews', () => {
+  const p = panel({ timeoutMs: 5000 });
+  const a = p.begin({ title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-seq' });
+  const b = p.begin({ title: 'B', items: [{ id: '1', question: 'QB' }], sessionId: 'sess-seq', queue: true });
+  const c = p.begin({ title: 'C', items: [{ id: '1', question: 'QC' }], sessionId: 'sess-seq', queue: true });
+  a.promise.catch(() => {});
+  b.promise.catch(() => {});
+  c.promise.catch(() => {});
+  try {
+    assert.ok(a.review.createdSeq < b.review.createdSeq && b.review.createdSeq < c.review.createdSeq);
+    const queued = p.state('sess-seq').queued;
+    assert.deepEqual(queued.map((entry) => entry.title), ['B', 'C']);
+    assert.deepEqual(queued.map((entry) => entry.created_seq), [b.review.createdSeq, c.review.createdSeq]);
+    assert.equal(queued[0].created_at, new Date(b.review.createdAt).toISOString());
+  } finally {
+    p.cancel({ id: a.id, session: 'sess-seq' });
+    p.cancel({ id: b.id, session: 'sess-seq' });
+    p.cancel({ id: c.id, session: 'sess-seq' });
+  }
+});
