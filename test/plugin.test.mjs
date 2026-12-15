@@ -889,7 +889,7 @@ test('a host abort ends the wait at once, returns the review_id and lets a later
   assert.equal(woke.length, 1, 'submit after the aborted wait wakes the asking agent');
 });
 
-test('a same-session BUSY returns the holder review_id instead of falling back to cards (BUG-011)', async () => {
+test('A4 a second review from the same session queues behind the active one instead of degrading', async () => {
   const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
   panel.touch();
   const live = panel.begin({
@@ -905,20 +905,39 @@ test('a same-session BUSY returns the holder review_id instead of falling back t
   });
   const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
   const agent = { session: { id: 'sess-a', cwd: '' }, cwd: '' };
+  const startedAt = Date.now();
   const result = await tool.execute(
-    { title: '另一个批阅', items: [{ id: 1, type: 'confirm', op: 'B' }], wait_ms: 1000 },
+    { title: '另一个批阅', items: [{ id: 1, type: 'confirm', op: 'B' }], wait_ms: 60000 },
     { agent, signal: new AbortController().signal },
   );
+  assert.ok(Date.now() - startedAt < 1000, 'a queued review is reported at once instead of blocking a slice');
   assert.equal(result.pending, true);
-  assert.equal(result.busy, true);
   assert.equal(result.surface, 'panel');
   assert.equal(result.degraded, false);
-  assert.equal(result.review_id, live.id, 'the holder id comes back so the caller can resume');
-  assert.match(result.report_text, new RegExp(live.id));
-  panel.cancel({ id: live.id, session: 'sess-a' });
+  assert.equal(result.queued, true, 'the assistant is told this review is queued');
+  assert.equal(result.queue_ahead, 1, 'how many reviews are ahead in its session');
+  assert.match(result.report_text, /前面已有 1 个批阅/);
+  assert.match(result.report_text, /重复或错误的批阅/);
+  assert.notEqual(result.review_id, live.id, 'the queued review has its own resumable id');
+  assert.equal(panel.state('sess-a').pending.id, live.id);
+  assert.deepEqual(panel.state('sess-a').queued.map((entry) => entry.title), ['另一个批阅']);
+  // Resuming while still queued waits its slice and reports the queue position again.
+  const resumedWhileQueued = await tool.execute(
+    { review_id: result.review_id, wait_ms: 1000 },
+    { agent, signal: new AbortController().signal },
+  );
+  assert.equal(resumedWhileQueued.pending, true);
+  assert.equal(resumedWhileQueued.queued, true);
+  assert.equal(resumedWhileQueued.queue_ahead, 1);
+  assert.match(resumedWhileQueued.report_text, /你的批阅正在排队/);
+  assert.match(resumedWhileQueued.report_text, /前面已有 1 个批阅/);
+  panel.submit({ id: live.id, session: 'sess-a', answers: [{ id: '1', selected: ['通过'] }] });
+  await live.promise;
+  assert.equal(panel.peek(result.review_id)?.id, result.review_id, 'the queued review is promoted after its own session settles');
+  panel.cancel({ id: result.review_id, session: 'sess-a' });
 });
 
-test('a BUSY holder from another session is not handed to the caller and still degrades to cards (BUG-011)', async () => {
+test('A4 a different-session review is active in its own right beside another session\'s review', async () => {
   const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
   panel.touch();
   const live = panel.begin({
@@ -936,10 +955,16 @@ test('a BUSY holder from another session is not handed to the caller and still d
     { title: '另一个批阅', items: [{ id: 1, type: 'confirm', op: 'B' }], wait_ms: 1000 },
     { agent, signal: new AbortController().signal },
   );
-  assert.equal(result.surface, 'cards');
-  assert.equal(result.degraded, true);
-  assert.equal(result.review_id, undefined, "another session's review id is not exposed");
+  assert.equal(result.surface, 'panel', 'A4: a live panel never degrades another session');
+  assert.equal(result.pending, true);
+  assert.equal(result.degraded, false);
+  assert.ok(result.review_id, 'the caller gets its own review id');
+  assert.notEqual(result.review_id, live.id, "another session's review id is not exposed");
+  assert.equal(panel.state('sess-b').pending.id, result.review_id, 'the other session is active normally in its own right');
+  assert.deepEqual(panel.state('sess-b').queued, [], 'different sessions do not queue behind each other');
+  assert.equal(panel.state('sess-a').pending.id, live.id, 'the first session keeps its own active review');
   panel.cancel({ id: live.id, session: 'sess-a' });
+  panel.cancel({ id: result.review_id, session: 'sess-b' });
 });
 
 
@@ -1024,7 +1049,7 @@ test('a warm panel awaiting the pickup window counts as a waiter and does not st
     { agent, signal: new AbortController().signal },
   );
   await new Promise((resolve) => setTimeout(resolve, 30));
-  const live = panel.peek(panel.current.id);
+  const live = panel.peek(panel.state('sess-warm').pending.id);
   assert.equal(live.waiters, 1, 'the pickup wait is a live waiter while it awaits the promise');
   panel.submit({ id: live.id, session: 'sess-warm', answers: [{ id: '1', selected: ['通过'] }] });
   const result = await running;
@@ -1083,4 +1108,268 @@ test('a settled review cannot be resumed from another session either', async () 
   // The owner still collects the verdicts with the same id.
   const owned = await tool.execute({ review_id: first.review_id }, runA);
   assert.equal(owned.items[0].verdict, '通过');
+});
+test('A4 a different-session review becomes active beside an existing panel instead of degrading to cards', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const ctx = makeCtx(async () => { throw new Error('native card must not be used'); });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const agentA = { session: { id: 'sess-queue-a', cwd: '' }, cwd: '', status: 'idle' };
+  const liveA = panel.begin({
+    title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-queue-a', agent: agentA, timeoutMs: 30000,
+  });
+  liveA.promise.catch(() => {});
+  const runB = { agent: { session: { id: 'sess-queue-b', cwd: '' }, cwd: '', status: 'idle' }, signal: new AbortController().signal };
+  const pendingB = await tool.execute(
+    { title: 'B', items: [{ id: 1, type: 'confirm', label: 'QB' }], wait_ms: 1000 },
+    runB,
+  );
+  assert.equal(pendingB.pending, true);
+  assert.equal(pendingB.surface, 'panel');
+  assert.equal(pendingB.degraded, false, 'a different session must pop up normally, not degrade');
+  assert.notEqual(pendingB.review_id, liveA.id);
+  const stateB = panel.state('sess-queue-b');
+  assert.equal(stateB.pending.id, pendingB.review_id, 'B is already the active review of its own session');
+  assert.deepEqual(stateB.queued, []);
+  assert.deepEqual(stateB.waiting, [{ session_id: 'sess-queue-a', title: 'A', count: 1, queued: false, ahead: 0 }]);
+  assert.equal(panel.state('sess-queue-a').pending.id, liveA.id, 'A stays active in its session');
+  panel.submit({ id: pendingB.review_id, session: 'sess-queue-b', answers: [{ id: '1', selected: ['通过'] }] });
+  const result = await tool.execute({ review_id: pendingB.review_id }, runB);
+  assert.equal(result.pending, false);
+  assert.equal(result.items[0].verdict, '通过');
+  assert.equal(result.items[0].type, 'confirm');
+  panel.cancel({ id: liveA.id, session: 'sess-queue-a' });
+});
+
+test('A4 a warm-panel probe never queues behind another review', async () => {
+  let seenQueue = 'unset';
+  const panel = {
+    available: () => false,
+    known: () => true,
+    begin: (request) => {
+      seenQueue = request.queue;
+      return { id: 'warm-1', promise: Promise.resolve({ answers: [{ id: '1', selected: ['通过'] }] }) };
+    },
+  };
+  const tool = makeBatchReviewTool(makeCtx(async () => { throw new Error('native card must not be used'); }), { panel, panelThreshold: 1 });
+  const result = await tool.execute(
+    { title: 'T', items: [{ id: 1, type: 'confirm', label: 'Q' }] },
+    { agent: { session: { id: 'sess-warm-queue', cwd: '' }, cwd: '' }, signal: new AbortController().signal },
+  );
+  assert.equal(seenQueue, false);
+  assert.equal(result.surface, 'panel');
+  assert.equal(result.items[0].verdict, '通过');
+});
+
+test('A4 a full same-session queue degrades to the native card instead of handing back the active review id', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false, maxQueue: 0 });
+  panel.touch();
+  const agentA = { session: { id: 'sess-full-a', cwd: '' }, cwd: '', status: 'idle' };
+  const liveA = panel.begin({ title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-full-a' });
+  liveA.promise.catch(() => {});
+  const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const result = await tool.execute(
+    { title: 'B', items: [{ id: 1, type: 'confirm', label: 'QB' }], wait_ms: 1000 },
+    { agent: { session: { id: 'sess-full-a', cwd: '' } }, signal: new AbortController().signal },
+  );
+  assert.equal(result.surface, 'cards');
+  assert.equal(result.degraded, true);
+  assert.equal(result.surface_reason, 'panel-busy');
+  panel.cancel({ id: liveA.id, session: 'sess-full-a' });
+});
+test('A28 a new review without visible assistant prose is refused before the panel or cards appear', async () => {
+  const calls = [];
+  const panel = {
+    available() { calls.push('panel.available'); return true; },
+    known() { return true; },
+    begin() { calls.push('panel.begin'); throw new Error('must not begin'); },
+  };
+  const ctx = makeCtx(async () => { calls.push('cards.ask'); return { answers: [] }; });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const session = {
+    id: 'sess-preamble',
+    cwd: '',
+    readEvents: async () => [{
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'reasoning', text: '需要用户确认' }, { type: 'tool-call' }] } },
+    }],
+  };
+  await assert.rejects(
+    tool.execute(
+      { title: 'T', items: [{ id: 1, type: 'confirm' }], wait_ms: 1000 },
+      { agent: { session, cwd: '', status: 'idle' }, signal: new AbortController().signal },
+    ),
+    (error) => error.code === 'PROSE_REQUIRED' && /没有先写正文/.test(error.message),
+  );
+  assert.deepEqual(calls, [], 'nothing was rendered and no review was created');
+});
+
+test('A28 visible prose before the tool call lets a new review start', async () => {
+  const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));
+  const tool = makeBatchReviewTool(ctx, { panelThreshold: 1 });
+  const events = [{
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '我想请你确认这一条。' }, { type: 'tool-call' }] } },
+  }];
+  const agent = { session: { id: 'sess-prose-ok', cwd: '', readEvents: async () => events }, cwd: '' };
+  const result = await tool.execute(
+    { title: 'T', items: [{ id: 1, type: 'confirm' }] },
+    { agent, signal: new AbortController().signal },
+  );
+  assert.equal(result.cancelled, false);
+  assert.equal(result.summary.filled, 1);
+  assert.equal(result.items[0].verdict, '通过');
+});
+
+test('A28 the preamble gate also reads a synchronous snapshotEvents session', async () => {
+  let snapshots = 0;
+  const events = [{
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '请看这一条。' }, { type: 'tool-call' }] } },
+  }];
+  const session = {
+    id: 'sess-snapshot', cwd: '', seq: events.length,
+    snapshotEvents: (from, to) => { snapshots += 1; return events.slice(from, to); },
+  };
+  const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));
+  const tool = makeBatchReviewTool(ctx, { panelThreshold: 1 });
+  const result = await tool.execute(
+    { title: 'T', items: [{ id: 1, type: 'confirm' }] },
+    { agent: { session, cwd: '' }, signal: new AbortController().signal },
+  );
+  assert.ok(snapshots >= 1);
+  assert.equal(result.items[0].filled, true);
+});
+
+test('A28 a resumed review is not gated on new prose', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const ctx = makeCtx(async () => { throw new Error('native card must not be used'); });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const prose = [{
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '请确认这一条。' }, { type: 'tool-call' }] } },
+  }];
+  const session = { id: 'sess-resume-prose', cwd: '', readEvents: async () => prose };
+  const agent = { session, cwd: '', status: 'idle' };
+  const run = { agent, signal: new AbortController().signal };
+  const first = await tool.execute(
+    { title: 'T', items: [{ id: 1, type: 'confirm', label: 'Q' }], wait_ms: 1000 },
+    run,
+  );
+  assert.equal(first.pending, true);
+  panel.submit({ id: first.review_id, session: 'sess-resume-prose', answers: [{ id: '1', selected: ['通过'] }] });
+  session.readEvents = async () => [{
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'reasoning', text: 'no prose this step' }, { type: 'tool-call' }] } },
+  }];
+  const resumed = await tool.execute({ review_id: first.review_id }, run);
+  assert.equal(resumed.items[0].verdict, '通过', 'resuming with review_id never needs a fresh preamble');
+});
+test('A4 reviews: one call submits several different reviews at once and returns their queue positions', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const ctx = makeCtx(async () => { throw new Error('native card must not be used'); });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  const agent = { session: { id: 'sess-multi', cwd: '' }, cwd: '' };
+  const run = { agent, signal: new AbortController().signal };
+  const startedAt = Date.now();
+  const batch = await tool.execute({
+    title: '一次多组',
+    reviews: [
+      { title: '甲组', items: [{ id: 1, type: 'confirm', label: 'A1' }] },
+      { title: '乙组', items: [{ id: 1, type: 'text', label: 'B1' }, { id: 2, type: 'confirm', label: 'B2' }] },
+      { title: '丙组', items: [{ id: 1, type: 'scale', label: 'C1', min: 1, max: 3 }] },
+    ],
+  }, run);
+  assert.ok(Date.now() - startedAt < 1000, 'the reviews entry returns immediately instead of waiting for answers');
+  assert.equal(batch.pending, true);
+  assert.equal(batch.batch, true);
+  assert.equal(batch.review_ids.length, 3);
+  assert.deepEqual(batch.reviews.map((entry) => [entry.title, entry.total, entry.queued, entry.queue_ahead]), [
+    ['甲组', 1, false, 0],
+    ['乙组', 2, true, 1],
+    ['丙组', 1, true, 2],
+  ]);
+  assert.equal(panel.state('sess-multi').pending.id, batch.review_ids[0]);
+  assert.deepEqual(panel.state('sess-multi').queued.map((entry) => entry.title), ['乙组', '丙组']);
+  assert.match(batch.report_text, /共 3 份不同批阅/);
+  assert.match(batch.report_text, /甲组/);
+  assert.match(batch.report_text, /排队中，前面还有 1 个批阅/);
+  for (const id of batch.review_ids) assert.match(batch.report_text, new RegExp(id));
+  assert.match(batch.report_text, /请逐份续等/);
+  // Each review has its own review_id and is resumed/answered independently, in FIFO order.
+  panel.submit({ id: batch.review_ids[0], session: 'sess-multi', answers: [{ id: '1', selected: ['通过'] }] });
+  const first = await tool.execute({ review_id: batch.review_ids[0] }, run);
+  assert.equal(first.title, '甲组');
+  assert.equal(first.items[0].verdict, '通过');
+  assert.equal(panel.state('sess-multi').pending.id, batch.review_ids[1]);
+  panel.submit({ id: batch.review_ids[1], session: 'sess-multi', answers: [{ id: '1', custom: '文本备注' }, { id: '2', selected: ['通过'] }] });
+  const second = await tool.execute({ review_id: batch.review_ids[1] }, run);
+  assert.equal(second.items.length, 2);
+  assert.equal(second.items[0].type, 'text');
+  assert.equal(second.items[0].note, '文本备注');
+  assert.equal(second.items[1].verdict, '通过');
+  panel.submit({ id: batch.review_ids[2], session: 'sess-multi', answers: [{ id: '1', selected: ['2'] }] });
+  const third = await tool.execute({ review_id: batch.review_ids[2] }, run);
+  assert.equal(third.items[0].type, 'scale');
+  assert.equal(third.items[0].verdict, '2');
+});
+
+test('A4 reviews: invalid entries, mixed inputs and an offline panel are refused before creating anything', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const tool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel, panelThreshold: 1 });
+  const run = { agent: { session: { id: 'sess-multi-bad', cwd: '' }, cwd: '' }, signal: new AbortController().signal };
+  await assert.rejects(
+    tool.execute({ reviews: [{ title: 'ok', items: [{ id: 1, label: 'x' }] }, { title: 'bad', items: [] }] }, run),
+    /items 不能为空/,
+  );
+  assert.equal(panel.state('sess-multi-bad').pending, null, 'an invalid later entry did not leave a partial batch');
+  assert.deepEqual(panel.state('sess-multi-bad').queued, []);
+  await assert.rejects(
+    tool.execute({ reviews: [{ title: 'ok', items: [{ id: 1 }] }], items: [{ id: 1 }] }, run),
+    /不能与 items 同时传/,
+  );
+  await assert.rejects(tool.execute({ reviews: [] }, run), /非空数组/);
+  const offlinePanel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  const offlineTool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel: offlinePanel, panelThreshold: 1 });
+  await assert.rejects(
+    offlineTool.execute({ reviews: [{ title: 'x', items: [{ id: 1 }] }] }, run),
+    /需要面板在线/,
+  );
+});
+
+test('A4 reviews: queue capacity is checked atomically before any review is created', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false, maxQueue: 1 });
+  panel.touch();
+  const tool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel, panelThreshold: 1 });
+  const run = { agent: { session: { id: 'sess-multi-cap', cwd: '' }, cwd: '' }, signal: new AbortController().signal };
+  await assert.rejects(
+    tool.execute({ reviews: [{ title: 'a', items: [{ id: 1 }] }, { title: 'b', items: [{ id: 1 }] }, { title: 'c', items: [{ id: 1 }] }] }, run),
+    /最多还能接收 2 份新批阅/,
+  );
+  assert.equal(panel.state('sess-multi-cap').pending, null);
+  assert.deepEqual(panel.state('sess-multi-cap').queued, []);
+});
+
+test('A28 the reviews entry is gated on visible assistant prose as well', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const tool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel, panelThreshold: 1 });
+  const session = {
+    id: 'sess-multi-prose', cwd: '',
+    readEvents: async () => [{
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'reasoning', text: 'no prose' }, { type: 'tool-call' }] } },
+    }],
+  };
+  await assert.rejects(
+    tool.execute({ reviews: [{ title: 'x', items: [{ id: 1 }] }] }, {
+      agent: { session, cwd: '' }, signal: new AbortController().signal,
+    }),
+    (error) => error.code === 'PROSE_REQUIRED',
+  );
+  assert.equal(panel.state('sess-multi-prose').pending, null);
 });

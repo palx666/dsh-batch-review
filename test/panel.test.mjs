@@ -160,26 +160,34 @@ test('a review started without a session id stays visible everywhere', () => {
   p.cancel({ id });
 });
 
-test('a resend must name the same session as the live review', () => {
+test('a resend only reuses the live review of the same session', () => {
   const p = panel();
   const items = [{ id: 1, question: 'Q' }];
   const live = p.begin({ title: 'T', items, sessionId: 'sess-a' });
   live.promise.catch(() => {});
-  // Another session, and a caller that names no session, are not the owner.
-  assert.throws(() => p.begin({ title: 'T', items, sessionId: 'sess-b' }),
-    (error) => error.code === 'BUSY');
-  assert.throws(() => p.begin({ title: 'T', items }),
-    (error) => error.code === 'BUSY');
+  // A different session gets its own active review, never reuses A's record.
+  const other = p.begin({ title: 'T', items, sessionId: 'sess-b' });
+  other.promise.catch(() => {});
+  assert.notEqual(other.id, live.id);
+  // A caller that names no session is a separate bucket too and is not the owner.
+  const loose = p.begin({ title: 'T', items });
+  loose.promise.catch(() => {});
+  assert.notEqual(loose.id, live.id);
+  assert.notEqual(loose.id, other.id);
   assert.equal(p.begin({ title: 'T', items, sessionId: 'sess-a' }).id, live.id);
   p.cancel({ id: live.id, session: 'sess-a' });
+  p.cancel({ id: other.id, session: 'sess-b' });
+  p.cancel({ id: loose.id });
 
   // The reverse: a session-less review is not adopted by a session that names one.
   const q = panel();
-  const loose = q.begin({ title: 'T', items });
-  loose.promise.catch(() => {});
-  assert.throws(() => q.begin({ title: 'T', items, sessionId: 'sess-a' }),
-    (error) => error.code === 'BUSY');
-  q.cancel({ id: loose.id });
+  const loose2 = q.begin({ title: 'T', items });
+  loose2.promise.catch(() => {});
+  const pinned = q.begin({ title: 'T', items, sessionId: 'sess-a' });
+  pinned.promise.catch(() => {});
+  assert.notEqual(pinned.id, loose2.id);
+  q.cancel({ id: loose2.id });
+  q.cancel({ id: pinned.id, session: 'sess-a' });
 });
 
 test('submit for a session-pinned review needs the matching id and session', () => {
@@ -917,12 +925,12 @@ test('a resend whose detail wording changed still reuses the live review (BUG-01
   p.cancel({ id: first.id });
 });
 
-test('a BUSY error names the holding review and its session (BUG-011)', () => {
+test('a non-queueing same-session conflict names the holding review and its session (BUG-011)', () => {
   const p = panel();
   const live = p.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], sessionId: 'sess-a' });
   live.promise.catch(() => {});
   assert.throws(
-    () => p.begin({ title: 'Other', items: [{ id: '2', question: 'R' }], sessionId: 'sess-b' }),
+    () => p.begin({ title: 'Other', items: [{ id: '2', question: 'R' }], sessionId: 'sess-a' }),
     (error) => error.code === 'BUSY' && error.review_id === live.id && error.session_id === 'sess-a',
   );
   p.cancel({ id: live.id, session: 'sess-a' });
@@ -982,6 +990,132 @@ test('a submit wakes an explicitly idle agent with followup, not steer (BUG-014)
   assert.equal(calls.length, 1, 'an idle agent is woken once');
   assert.equal(calls[0][0], 'followup');
   await started.promise;
+});
+test('A4 different sessions each get their own active review instead of queueing behind each other', async () => {
+  const p = panel({ timeoutMs: 5000 });
+  const a = p.begin({ title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-a' });
+  const b = p.begin({
+    title: 'B',
+    items: [{ id: '1', question: 'QB' }, { id: '2', question: 'QB2' }],
+    sessionId: 'sess-b',
+    queue: true,
+  });
+  assert.notEqual(a.id, b.id);
+  const sa = p.state('sess-a');
+  assert.equal(sa.pending.id, a.id);
+  assert.deepEqual(sa.waiting, [{ session_id: 'sess-b', title: 'B', count: 2, queued: false, ahead: 0 }]);
+  assert.deepEqual(sa.queued, []);
+  const sb = p.state('sess-b');
+  assert.equal(sb.pending.id, b.id, 'another session pops up normally instead of waiting behind A');
+  assert.deepEqual(sb.waiting, [{ session_id: 'sess-a', title: 'A', count: 1, queued: false, ahead: 0 }]);
+  assert.deepEqual(sb.queued, []);
+  assert.equal(p.activeReviews().length, 2);
+  p.submit({ id: a.id, session: 'sess-a', answers: [{ id: '1', selected: ['通过'] }] });
+  await a.promise;
+  assert.equal(p.state('sess-b').pending.id, b.id, 'settling one session leaves the other panel intact');
+  assert.equal(p.state('sess-a').pending, null);
+  p.submit({ id: b.id, session: 'sess-b', answers: [{ id: '1', selected: ['通过'] }] });
+  await b.promise;
+});
+
+test('A4 reviews from the same session queue FIFO behind that session\'s active review', async () => {
+  const p = panel({ timeoutMs: 5000 });
+  const a = p.begin({ title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-a' });
+  const resendA = p.begin({ title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-a', queue: true });
+  assert.equal(resendA.id, a.id, 'an identical resend still reuses the live review');
+  const b = p.begin({ title: 'B', items: [{ id: '1', question: 'QB' }], sessionId: 'sess-a', queue: true });
+  const c = p.begin({ title: 'C', items: [{ id: '1', question: 'QC' }], sessionId: 'sess-a', queue: true });
+  assert.equal(p.state('sess-a').pending.id, a.id);
+  assert.deepEqual(p.state('sess-a').queued.map((entry) => entry.title), ['B', 'C']);
+  assert.equal(p.state('sess-a').queued[0].ahead, 1);
+  assert.deepEqual(p.queueInfo(a.id), { queued: false, ahead: 0 });
+  assert.deepEqual(p.queueInfo(b.id), { queued: true, ahead: 1 });
+  assert.deepEqual(p.queueInfo(c.id), { queued: true, ahead: 2 });
+  assert.equal(p.queueInfo('br-missing'), null);
+  assert.equal(p.peek(b.id), b.review, 'a queued review is resumable by id');
+  p.submit({ id: a.id, session: 'sess-a', answers: [{ id: '1', selected: ['通过'] }] });
+  await a.promise;
+  assert.equal(p.state('sess-a').pending.id, b.id, 'B takes the same-session slot immediately');
+  assert.deepEqual(p.state('sess-a').queued.map((entry) => entry.title), ['C']);
+  assert.deepEqual(p.queueInfo(b.id), { queued: false, ahead: 0 });
+  assert.deepEqual(p.queueInfo(c.id), { queued: true, ahead: 1 });
+  p.submit({ id: b.id, session: 'sess-a', answers: [{ id: '1', selected: ['通过'] }] });
+  await b.promise;
+  assert.equal(p.state('sess-a').pending.id, c.id);
+  p.submit({ id: c.id, session: 'sess-a', answers: [{ id: '1', selected: ['通过'] }] });
+  await c.promise;
+});
+
+test('A4 an identical resend of a queued review reuses it instead of queueing twice', () => {
+  const p = panel({ timeoutMs: 5000 });
+  const a = p.begin({ title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-a' });
+  const b = p.begin({ title: 'B', items: [{ id: '1', question: 'QB' }], sessionId: 'sess-a', queue: true });
+  a.promise.catch(() => {});
+  b.promise.catch(() => {});
+  const again = p.begin({ title: 'B', items: [{ id: '1', question: 'QB' }], sessionId: 'sess-a', queue: true });
+  assert.equal(again.id, b.id);
+  assert.equal(p.state('sess-a').queued.length, 1);
+  p.cancel({ id: a.id, session: 'sess-a' });
+  p.cancel({ id: b.id, session: 'sess-a' });
+});
+
+test('A4 a same-session queue is bounded; a full queue throws a queue_full BUSY', async () => {
+  const limited = panel({ timeoutMs: 5000, maxQueue: 1 });
+  const a = limited.begin({ title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-a' });
+  const b = limited.begin({ title: 'B', items: [{ id: '1', question: 'QB' }], sessionId: 'sess-a', queue: true });
+  a.promise.catch(() => {});
+  b.promise.catch(() => {});
+  assert.throws(
+    () => limited.begin({ title: 'C', items: [{ id: '1', question: 'QC' }], sessionId: 'sess-a', queue: true }),
+    (error) => error.code === 'BUSY' && error.review_id === a.id && error.queue_full === true,
+  );
+  const other = limited.begin({ title: 'D', items: [{ id: '1', question: 'QD' }], sessionId: 'sess-d', queue: true });
+  other.promise.catch(() => {});
+  assert.equal(limited.state('sess-d').pending.id, other.id, 'another session is not blocked by sess-a queue');
+  limited.cancel({ id: a.id, session: 'sess-a' });
+  limited.cancel({ id: b.id, session: 'sess-a' });
+  limited.cancel({ id: other.id, session: 'sess-d' });
+});
+
+test('A4 a queued review keeps its own wait window and leaves the queue on timeout', async () => {
+  const p = panel({ timeoutMs: 5000 });
+  const a = p.begin({ title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-a' });
+  const b = p.begin({ title: 'B', items: [{ id: '1', question: 'QB' }], sessionId: 'sess-a', queue: true, timeoutMs: 25 });
+  a.promise.catch(() => {});
+  await assert.rejects(b.promise, (error) => error.code === 'PANEL_TIMEOUT');
+  assert.equal(p.peek(a.id), a.review, 'the active review is unaffected');
+  assert.deepEqual(p.state('sess-a').queued, [], 'the timed-out review left the queue');
+  p.cancel({ id: a.id, session: 'sess-a' });
+});
+
+test('A4 dispose cancels every active review and every queued one', async () => {
+  const p = panel({ timeoutMs: 5000 });
+  const a = p.begin({ title: 'A', items: [], sessionId: 'sess-a' });
+  const b = p.begin({ title: 'B', items: [], sessionId: 'sess-a', queue: true });
+  const c = p.begin({ title: 'C', items: [], sessionId: 'sess-b' });
+  p.dispose();
+  const results = await Promise.allSettled([a.promise, b.promise, c.promise]);
+  assert.deepEqual(results.map((result) => result.status), ['rejected', 'rejected', 'rejected']);
+  assert.deepEqual(results.map((result) => result.reason.code), ['CANCELLED', 'CANCELLED', 'CANCELLED']);
+  assert.deepEqual(p.activeReviews(), []);
+  assert.deepEqual(p.state('sess-a').queued, []);
+  assert.equal(p.state('sess-b').pending, null);
+});
+test('A4 queueCapacity tells how many new reviews a session can still accept', () => {
+  const p = panel({ timeoutMs: 5000, maxQueue: 2 });
+  assert.equal(p.queueCapacity('sess-a'), 3, 'one active slot plus the two queue slots');
+  const a = p.begin({ title: 'A', items: [], sessionId: 'sess-a' });
+  const b = p.begin({ title: 'B', items: [], sessionId: 'sess-a', queue: true });
+  const c = p.begin({ title: 'C', items: [], sessionId: 'sess-a', queue: true });
+  a.promise.catch(() => {});
+  b.promise.catch(() => {});
+  c.promise.catch(() => {});
+  assert.equal(p.queueCapacity('sess-a'), 0);
+  assert.equal(p.queueCapacity('sess-b'), 3, 'another session has its own slots');
+  p.cancel({ id: a.id, session: 'sess-a' });
+  assert.equal(p.queueCapacity('sess-a'), 1);
+  p.cancel({ id: b.id, session: 'sess-a' });
+  p.cancel({ id: c.id, session: 'sess-a' });
 });
 
 test('a skip while the agent is still running steers the skipped notice, without cancel (BUG-014)', async () => {

@@ -1,6 +1,6 @@
 {
   "name": "dsh-batch-review",
-  "version": "1.1.4",
+  "version": "1.2.0",
   "description": "Adds a batch_review tool and a one-screen Web UI panel for structured per-item decisions in DeepSeek Harness: one tool call, structured verdicts back, no separate app to open and no extra port.",
   "type": "module",
   "sideEffects": ["lib/client.js"],

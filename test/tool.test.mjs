@@ -15,6 +15,8 @@ import {
   clampSlice,
   waitSlice,
   waitHeld,
+  preambleVisibleFromEvents,
+  batchPendingReport,
 } from '../lib/tool.js';
 import { liveWaitMs } from '../lib/tool.js';
 import { BatchReviewPanel } from '../lib/panel.js';
@@ -328,6 +330,38 @@ test('a configured default slice is still bounded by the call ceiling', () => {
   assert.deepEqual(clampSlice({}, 300_000, 900_000), { ms: 300_000, requestedMs: null, clamped: false });
   assert.deepEqual(clampSlice({}, Infinity, 900_000), { ms: 900_000, requestedMs: null, clamped: false });
 });
+test('A4 a queued review report tells the assistant how many reviews are ahead and asks it to re-check', () => {
+  const zh = pendingReport('T', 'br-q', 2, 'zh', 0, null, { queued: true, ahead: 3 });
+  assert.match(zh, /前面已有 3 个批阅/);
+  assert.match(zh, /重复或错误的批阅/);
+  assert.match(zh, /br-q/);
+  assert.doesNotMatch(zh, /面板上还有 2 条待作答/);
+  const firstLine = zh.split('\n').find((line) => line.trim() !== '' && !line.startsWith('【批阅】'));
+  assert.match(firstLine, /前面已有 3 个批阅/, 'the self-check is the first line after the title');
+  assert.match(firstLine, /重复或错误的批阅/);
+  const en = pendingReport('T', 'br-q', 2, 'en', 0, null, { queued: true, ahead: 3 });
+  assert.match(en, /3 review\(s\) are ahead/);
+  assert.match(en, /duplicate or mistaken/);
+  const active = pendingReport('T', 'br-q', 2, 'zh', 10, null, { queued: false, ahead: 0 });
+  assert.match(active, /面板上还有 2 条待作答/);
+});
+test('A4 batchPendingReport lists every review with its own id, state and queue position', () => {
+  const zh = batchPendingReport('一次多组', [
+    { review_id: 'br-a', title: '甲组', total: 1, queued: false, queue_ahead: 0 },
+    { review_id: 'br-b', title: '乙组', total: 2, queued: true, queue_ahead: 1 },
+  ], 'zh');
+  assert.match(zh, /【批阅】一次多组（共 2 份不同批阅）/);
+  assert.match(zh, /1\. 甲组 → 活动中，共 1 条 · review_id：br-a/);
+  assert.match(zh, /2\. 乙组 → 排队中，前面还有 1 个批阅，共 2 条 · review_id：br-b/);
+  assert.match(zh, /请逐份续等/);
+  const en = batchPendingReport('', [
+    { review_id: 'br-a', title: 'A', total: 1, queued: false, queue_ahead: 0 },
+    { review_id: 'br-b', title: 'B', total: 2, queued: true, queue_ahead: 1 },
+  ], 'en');
+  assert.match(en, /Multiple reviews \(2 different reviews\)/);
+  assert.match(en, /queued, 1 ahead/);
+  assert.match(en, /Resume each review separately/);
+});
 
 // The tool description promises that a label reading 都不做/无/none is mutually
 // exclusive automatically; that recognition lives in the panel, so pin it there
@@ -386,4 +420,28 @@ test('waitSlice returns at once for an already-aborted signal', async () => {
   controller.abort();
   const outcome = await waitSlice(new Promise(() => {}), 60_000, controller.signal);
   assert.deepEqual(outcome, { time: true, aborted: true });
+});
+
+test('A28 preambleVisibleFromEvents accepts only visible text before the tool call', () => {
+  const message = (content) => [{ type: 'assistant/message', data: { message: { content } } }];
+  assert.equal(preambleVisibleFromEvents(message([
+    { type: 'reasoning', text: 'thinking only' },
+    { type: 'text', text: '请看这一批' },
+    { type: 'tool-call', name: 'run_code' },
+  ])), true);
+  assert.equal(preambleVisibleFromEvents(message([
+    { type: 'reasoning', text: 'thinking only' },
+    { type: 'tool-call', name: 'run_code' },
+  ])), false, 'reasoning is not visible prose');
+  assert.equal(preambleVisibleFromEvents(message([
+    { type: 'tool-call', name: 'run_code' },
+    { type: 'text', text: 'after the call' },
+  ])), false, 'text after the tool-call block streams later, not before the panel');
+  assert.equal(preambleVisibleFromEvents(message([
+    { type: 'text', text: '   ' },
+    { type: 'tool-call', name: 'run_code' },
+  ])), false);
+  assert.equal(preambleVisibleFromEvents(message([{ type: 'text', text: 'final answer, no tool call' }])), null);
+  assert.equal(preambleVisibleFromEvents([]), null);
+  assert.equal(preambleVisibleFromEvents(null), null);
 });

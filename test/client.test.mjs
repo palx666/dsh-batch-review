@@ -316,6 +316,39 @@ test('the zh and en client dictionaries carry the same keys, including the colla
   assert.equal(en['panel.resize'], 'Drag to resize');
 });
 
+test('progressUi reports the filled and unfilled parts the progress row renders', () => {
+  const progressUi = loadModule().__test.progressUi;
+  assert.deepEqual(progressUi(2, 5), { filled: 2, total: 5, unfilled: 3, percent: 40 });
+  assert.deepEqual(progressUi(0, 4), { filled: 0, total: 4, unfilled: 4, percent: 0 });
+  assert.deepEqual(progressUi(4, 4), { filled: 4, total: 4, unfilled: 0, percent: 100 });
+  assert.deepEqual(progressUi(9, 4), { filled: 4, total: 4, unfilled: 0, percent: 100 }, 'clamped');
+  assert.deepEqual(progressUi(Number.NaN, 0), { filled: 0, total: 0, unfilled: 0, percent: 0 });
+});
+
+test('A4 jump uses uiWorkspace.openSession and names come from the session list', () => {
+  const module = loadModule();
+  const opened = [];
+  const { ctx } = makeClientCtx((name) => {
+    if (name === 'uiWorkspace') return { openSession(id) { opened.push(id); } };
+    if (name === 'sessions') return { list: { getSnapshot: () => ({ byId: { 'sess-9': { displayTitle: '皮肤优化' } } }) } };
+    return null;
+  });
+  module.apply(ctx);
+  assert.equal(module.__test.openSessionById('sess-9'), true);
+  assert.deepEqual(opened, ['sess-9']);
+  assert.equal(module.__test.sessionDisplayName('sess-9'), '皮肤优化');
+  assert.equal(module.__test.sessionDisplayName('missing'), '');
+  assert.equal(module.__test.openSessionById(''), false);
+});
+
+test('A4 a missing uiWorkspace never throws from the notice jump', () => {
+  const module = loadModule();
+  const { ctx } = makeClientCtx(() => null);
+  module.apply(ctx);
+  assert.equal(module.__test.openSessionById('sess-1'), false);
+  assert.equal(module.__test.sessionDisplayName('sess-1'), '');
+});
+
 test('clampPanelHeight keeps a dragged panel between the floor and most of the viewport', () => {
   const clamp = loadModule().__test.clampPanelHeight;
   assert.equal(clamp(320, 800), 320);
@@ -325,4 +358,44 @@ test('clampPanelHeight keeps a dragged panel between the floor and most of the v
   assert.equal(clamp(Number.NaN, 800), 220);
   // No usable viewport: the 720px fallback bounds it at 90%.
   assert.equal(clamp(9999), 648);
+});
+function withSessionStorage(run) {
+  const had = Object.prototype.hasOwnProperty.call(globalThis, 'sessionStorage');
+  const previous = globalThis.sessionStorage;
+  const store = new Map();
+  globalThis.sessionStorage = {
+    getItem(key) { return store.has(key) ? store.get(key) : null; },
+    setItem(key, value) { store.set(key, String(value)); },
+  };
+  try {
+    return run(store);
+  } finally {
+    if (had) globalThis.sessionStorage = previous;
+    else delete globalThis.sessionStorage;
+  }
+}
+
+test('A4 drafts survive switching between reviews/sessions and are restored after a reload', () => {
+  withSessionStorage(() => {
+    const module = loadModule();
+    module.__test.saveDraftFor('br-a', { 1: { selected: ['通过'], note: 'A 的备注' } });
+    module.__test.saveDraftFor('br-b', { 1: { selected: [], note: 'B 的备注' } });
+    assert.deepEqual(module.__test.draftFor('br-a'), { 1: { selected: ['通过'], note: 'A 的备注' } });
+    assert.deepEqual(module.__test.draftFor('br-b'), { 1: { selected: [], note: 'B 的备注' } });
+    // A reload in the same tab re-runs the client module reading the same store.
+    const reloaded = loadModule();
+    assert.deepEqual(reloaded.__test.draftFor('br-a'), { 1: { selected: ['通过'], note: 'A 的备注' } });
+    assert.deepEqual(reloaded.__test.draftFor('br-b'), { 1: { selected: [], note: 'B 的备注' } });
+    reloaded.__test.dropDraftFor('br-a');
+    assert.deepEqual(reloaded.__test.draftFor('br-a'), {}, 'submitted review draft is dropped');
+    assert.deepEqual(reloaded.__test.draftFor('br-b'), { 1: { selected: [], note: 'B 的备注' } }, 'other draft kept');
+  });
+});
+
+test('A4 the old single-record draft shape is migrated, not discarded', () => {
+  withSessionStorage((store) => {
+    store.set('dsh-batch-review:draft', JSON.stringify({ id: 'legacy-review', draft: { 7: { selected: ['通过'] } } }));
+    const module = loadModule();
+    assert.deepEqual(module.__test.draftFor('legacy-review'), { 7: { selected: ['通过'] } });
+  });
 });
