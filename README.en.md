@@ -32,17 +32,21 @@ agent → batch_review({ title, items: [6 items] })
 - **One contract for both surfaces.** `items[].{verdict,note,filled}`, `summary`, `report_text` — so the skill and the agent do not care which one was used.
 - **Fail-closed blanks.** An item the user skipped or left blank returns `filled: false`, and the report lists it under "Not answered" with the explicit note that it is not a pass. A cancelled session returns `cancelled: true` — never a silent pass.
 - **Five item types.** `confirm` (Pass / Fail / Pending), `bool`, `choice`, `text`, `scale`. Set `multiSelect: true` on an item to accept more than one label; the answer keeps every label in `verdict` (joined with a comma in the English UI) and in `selected[]`.
-- **A review belongs to the session that asked for it.** Switching to another session or workspace does not show someone else's pending review.
+- **Reviews run in parallel across sessions and queue within a session.** Reviews from different sessions show independently without waiting for each other; new reviews from the same session wait in a queue (queue limit 10 by default, adjustable in Settings). The panel flags queued reviews and reviews waiting in other sessions: click "Go to review" to jump to one, or dismiss another session's notice.
+- **Progress and drafts.** The top of the panel shows answered / total and a progress bar; drafts are saved per review and restored after switching reviews or sessions, or reloading the page.
+- **Write the prose first.** A new `batch_review` call requires visible prose in the current reply; without it no review is created (`PROSE_REQUIRED`). Resuming with a `review_id` is not affected.
+- **Several reviews in one call.** `reviews: [{ title, items }, ...]` starts several reviews at once, returns each `review_id` and queue position immediately, and each is resumed on its own. Requires a live panel; cannot be combined with `items`, `review_id` or `persist` (pass `persist` when resuming an individual review).
 - **Drag the panel's top edge to resize it, or collapse it from the top-right toggle**, so a long review does not have to be scrolled row by row and the panel can be tucked away when not needed.
 - **Bundled skill.** One install also installs the `batch-review-table` skill (decision-channel routing plus the HTML fallback).
 
 ## Settings
 
-Settings → left-nav Batch review has three basic settings:
+Settings → left-nav Batch review has four basic settings:
 
 | Setting | Default | Range | What it does |
 |---|---|---|---|
 | Panel threshold | 1 | 1–100 | Item count from which the panel takes over; the default 1 means everything uses the panel — set it to 2+ to send small batches to DSH's own question card |
+| Same-session queue limit | 10 | 0–100 | How many further reviews from the same session may wait behind the one on screen; a full queue is rejected directly (no fallback to the native question card) |
 | Item cap | 100 | 1–500 | Most items in one review; above that the call is rejected with a split-the-batch message and nothing renders |
 | Timeout (minutes) | 15 min | 0–1440 min | Base budget for one review to stay on the panel; **0 = no limit** (the review never times out and can be resumed indefinitely). Otherwise the effective wait is the larger of this base and one minute per item (about 100 min at the default cap of 100 items), with no separate hard cap. A timeout comes back as cancelled (never a pass). **A slice is not the total wait**: one tool call waits 110 s by default (Settings → Advanced → "Wait slice per call"), then returns `pending: true` + `review_id`; call again to resume, and `wait_ms` can only raise it inside that ceiling. The plugin cannot read the host's `run_code` budget: a slice above the program budget is never reached because the program is aborted first, so raise `ptc-runtime` `timeoutMs` / `maxTimeoutMs` before raising the slice |
 
@@ -123,7 +127,7 @@ English and Chinese are both supported, defaulting to the GUI language and switc
 - **The review panel only works on the chat page.** It sits above the input box and is only there while you have the chat page open. If you switch to another page, the DSH client has not finished loading, or DSH is not serving a web interface, the review switches to DSH's own question card instead of waiting forever.
 - **DSH's own question card cannot be resumed.** It waits for a while, and if you have not finished answering by then, the question is dropped in DSH's default mode (a mode that keeps it open lets you answer later). The review panel can be picked up again once you have answered — which is why everything now defaults to the panel.
 - **Results are not saved by default.** To keep them, the save location has to be given when the review is started — just tell the AI where to put it — and you get back the full path it wrote. Without that, a session that ends part-way means the batch has to be asked again. By default the file can only go inside the AI's working directory or the DSH process's current directory; to save elsewhere, turn on "Allow persist outside the working directory" in Settings.
-- **Sub-tasks should not start a review for now.** DSH's own question card only accepts the AI you are talking to, so a sub-task that lands on the card fails; and a review started by a sub-task is recorded on that sub-task's session only, so you will not see it in the current session. If a sub-task needs your answer, have it bring the question back to the main conversation.
+- **Sub-tasks cannot start a review.** A subagent calling `batch_review` is refused (`DELEGATED_CALLER`); if a sub-task needs your answer, have it bring the question back to the main conversation, where the main agent can ask.
 
 ## Security boundaries
 
