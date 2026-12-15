@@ -1003,11 +1003,11 @@ test('A4 different sessions each get their own active review instead of queueing
   assert.notEqual(a.id, b.id);
   const sa = p.state('sess-a');
   assert.equal(sa.pending.id, a.id);
-  assert.deepEqual(sa.waiting, [{ session_id: 'sess-b', title: 'B', count: 2, queued: false, ahead: 0, created_at: new Date(b.review.createdAt).toISOString() }]);
+  assert.deepEqual(sa.waiting, [{ session_id: 'sess-b', title: 'B', count: 2, queued: false, ahead: 0, created_at: new Date(b.review.createdAt).toISOString(), created_seq: b.review.createdSeq }]);
   assert.deepEqual(sa.queued, []);
   const sb = p.state('sess-b');
   assert.equal(sb.pending.id, b.id, 'another session pops up normally instead of waiting behind A');
-  assert.deepEqual(sb.waiting, [{ session_id: 'sess-a', title: 'A', count: 1, queued: false, ahead: 0, created_at: new Date(a.review.createdAt).toISOString() }]);
+  assert.deepEqual(sb.waiting, [{ session_id: 'sess-a', title: 'A', count: 1, queued: false, ahead: 0, created_at: new Date(a.review.createdAt).toISOString(), created_seq: a.review.createdSeq }]);
   assert.deepEqual(sb.queued, []);
   assert.equal(p.activeReviews().length, 2);
   p.submit({ id: a.id, session: 'sess-a', answers: [{ id: '1', selected: ['通过'] }] });

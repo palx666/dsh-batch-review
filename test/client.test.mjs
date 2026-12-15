@@ -459,3 +459,17 @@ test('A4 polish: dismissed notice keys survive a tab reload via sessionStorage',
     assert.deepEqual(loadModule().__test.loadDismissedKeys(), ['a', 'b']);
   });
 });
+
+test('A4 polish: same-millisecond notices sort by created_seq (newest last-created on top)', () => {
+  const module = loadModule();
+  const at = '2026-12-15T10:00:00.000Z';
+  const own = [
+    { title: 'second', ahead: 2, created_at: at, created_seq: 11 },
+    { title: 'third', ahead: 3, created_at: at, created_seq: 12 },
+  ];
+  assert.deepEqual(
+    module.__test.orderedNoticeEntries(own, []).map(({ entry }) => entry.title),
+    ['third', 'second'],
+    'identical Date.now() timestamps fall back to the monotonic sequence',
+  );
+});

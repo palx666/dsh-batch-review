@@ -1150,7 +1150,7 @@ test('A4 a different-session review becomes active beside an existing panel inst
   const stateB = panel.state('sess-queue-b');
   assert.equal(stateB.pending.id, pendingB.review_id, 'B is already the active review of its own session');
   assert.deepEqual(stateB.queued, []);
-  assert.deepEqual(stateB.waiting, [{ session_id: 'sess-queue-a', title: 'A', count: 1, queued: false, ahead: 0, created_at: new Date(liveA.review.createdAt).toISOString() }]);
+  assert.deepEqual(stateB.waiting, [{ session_id: 'sess-queue-a', title: 'A', count: 1, queued: false, ahead: 0, created_at: new Date(liveA.review.createdAt).toISOString(), created_seq: liveA.review.createdSeq }]);
   assert.equal(panel.state('sess-queue-a').pending.id, liveA.id, 'A stays active in its session');
   panel.submit({ id: pendingB.review_id, session: 'sess-queue-b', answers: [{ id: '1', selected: ['通过'] }] });
   const result = await tool.execute({ review_id: pendingB.review_id }, runB);
