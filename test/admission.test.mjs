@@ -17,6 +17,20 @@ function fakeResponse() {
   };
 }
 
+// lib/admission.js#awaitVerdict() unref()s its timeout. When that timer is the
+// only handle an awaiting test has left, the Node 20/22 test runner concludes
+// the event loop has drained and cancels the file. Keep one ref'd interval
+// alive for that test and release it in a finally block (same as plugin.test).
+function keepLoopAlive(intervalMs = 50) {
+  const timer = setInterval(() => {}, intervalMs);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    clearInterval(timer);
+  };
+}
+
 test('hostConnection reads the service off the context', async () => {
   const service = { requestRejection() {} };
   assert.equal(hostConnection(ctxWith(service)), service);
@@ -242,10 +256,15 @@ test('hostRejection fails open with one warning when the fence never answers', a
     connection: { admit: () => new Promise(() => {}) },
     logger: { warn: (line) => warnings.push(line) },
   };
-  assert.equal(await hostRejection(ctx, {}, 20), undefined);
-  assert.equal(await hostRejection(ctx, {}, 20), undefined);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /admit did not answer within 20 ms/);
+  const release = keepLoopAlive();
+  try {
+    assert.equal(await hostRejection(ctx, {}, 20), undefined);
+    assert.equal(await hostRejection(ctx, {}, 20), undefined);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /admit did not answer within 20 ms/);
+  } finally {
+    release();
+  }
 });
 
 test('withHostAdmission waits for an async fence before running the route', async () => {
