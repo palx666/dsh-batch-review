@@ -14,6 +14,10 @@
         # caller to split the batch. The hard ceiling is 500 (human review time),
         # so a larger value is rejected at load time rather than silently capped.
         maxItems: 100
+        # Same-session FIFO queue: how many reviews may wait behind the one the
+        # panel is showing. Over the limit is refused directly (QUEUE_FULL); it
+        # never falls back to the native card. Range 0-100, default 10.
+        maxQueue: 10
         # Above this many rows the panel lets the browser skip off-screen
         # layout/paint (content-visibility: auto); every row keeps its real
         # height. Hard floor 50: below that the virtual path is a test rig, not

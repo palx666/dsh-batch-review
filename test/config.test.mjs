@@ -32,6 +32,14 @@ test('the default panel threshold is 1, so a single item uses the panel', () => 
   assert.equal(DEFAULTS.panelThreshold, 1);
 });
 
+test('maxQueue is a settings knob with a default of 10', () => {
+  assert.equal(DEFAULTS.maxQueue, 10);
+  assert.deepEqual(normalize({ maxQueue: 25 }).values, { maxQueue: 25 });
+  assert.deepEqual(normalize({ maxQueue: 0 }).values, { maxQueue: 0 }, '0 means no waiting slot is allowed');
+  assert.equal(normalize({ maxQueue: -1 }).errors.length, 1);
+  assert.equal(normalize({ maxQueue: 101 }).errors.length, 1);
+});
+
 test('injectRoutingRule is a boolean knob with a true default', () => {
   assert.equal(DEFAULTS.injectRoutingRule, true);
   assert.deepEqual(normalize({ injectRoutingRule: false }).values, { injectRoutingRule: false });

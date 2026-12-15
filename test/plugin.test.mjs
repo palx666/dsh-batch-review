@@ -338,9 +338,10 @@ test('a panel skip becomes a SKIPPED result with its own wording', async () => {
   assert.doesNotMatch(result.report_text, /未获得答复（/, 'no nested parentheses in the report');
 });
 
-test('a BUSY panel falls back to the native card instead of failing the call', async () => {
+test('a warm but unreachable BUSY panel still falls back to the native card', async () => {
   const panel = {
-    available: () => true,
+    available: () => false,
+    known: () => true,
     begin: () => {
       const error = new Error('busy');
       error.code = 'BUSY';
@@ -555,7 +556,8 @@ test('a never-mounted panel marks the card fallback degraded instead of hiding i
 
 test('a BUSY panel fallback is reported as degraded', async () => {
   const panel = {
-    available: () => true,
+    available: () => false,
+    known: () => true,
     begin: () => {
       throw Object.assign(new Error('busy'), { code: 'BUSY' });
     },
@@ -646,7 +648,8 @@ test('resending the same items while the panel waits reuses the review instead o
 
 test('a BUSY fallback says it on the first card question, not only in the report', async () => {
   const panel = {
-    available: () => true,
+    available: () => false,
+    known: () => true,
     begin: () => {
       throw Object.assign(new Error('busy'), { code: 'BUSY' });
     },
@@ -667,6 +670,22 @@ test('a BUSY fallback says it on the first card question, not only in the report
   // carry the explanation and the order of work, not just the agent's report.
   assert.match(asked[0].question, /面板正被另一个批阅占用/);
   assert.doesNotMatch(asked[1].question, /面板正被另一个批阅占用/);
+});
+
+test('a live panel BUSY without a full queue is refused directly instead of switching to the native card', async () => {
+  const panel = {
+    available: () => true,
+    known: () => true,
+    begin: () => { throw Object.assign(new Error('busy'), { code: 'BUSY' }); },
+  };
+  let cards = 0;
+  const ctx = makeCtx(async () => { cards += 1; return { answers: [] }; });
+  const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+  await assert.rejects(
+    tool.execute({ title: 'T', items: [{ id: 1, type: 'confirm', label: 'Q' }] }, exec),
+    (error) => error.code === 'PANEL_BUSY' && /另一次批阅正在进行/.test(error.message),
+  );
+  assert.equal(cards, 0, 'the live panel is not replaced by the native card');
 });
 
 test('a relative persist path resolves against the agent workspace', async () => {
@@ -1131,7 +1150,7 @@ test('A4 a different-session review becomes active beside an existing panel inst
   const stateB = panel.state('sess-queue-b');
   assert.equal(stateB.pending.id, pendingB.review_id, 'B is already the active review of its own session');
   assert.deepEqual(stateB.queued, []);
-  assert.deepEqual(stateB.waiting, [{ session_id: 'sess-queue-a', title: 'A', count: 1, queued: false, ahead: 0 }]);
+  assert.deepEqual(stateB.waiting, [{ session_id: 'sess-queue-a', title: 'A', count: 1, queued: false, ahead: 0, created_at: new Date(liveA.review.createdAt).toISOString() }]);
   assert.equal(panel.state('sess-queue-a').pending.id, liveA.id, 'A stays active in its session');
   panel.submit({ id: pendingB.review_id, session: 'sess-queue-b', answers: [{ id: '1', selected: ['通过'] }] });
   const result = await tool.execute({ review_id: pendingB.review_id }, runB);
@@ -1161,22 +1180,31 @@ test('A4 a warm-panel probe never queues behind another review', async () => {
   assert.equal(result.items[0].verdict, '通过');
 });
 
-test('A4 a full same-session queue degrades to the native card instead of handing back the active review id', async () => {
+test('A4 a full same-session queue is rejected directly instead of falling back to the native card', async () => {
+  const defaults = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  assert.equal(defaults.maxQueue, 10, 'the built-in same-session queue limit is 10');
   const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false, maxQueue: 0 });
   panel.touch();
   const agentA = { session: { id: 'sess-full-a', cwd: '' }, cwd: '', status: 'idle' };
   const liveA = panel.begin({ title: 'A', items: [{ id: '1', question: 'QA' }], sessionId: 'sess-full-a' });
   liveA.promise.catch(() => {});
-  const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));
+  let cards = 0;
+  const ctx = makeCtx(async () => { cards += 1; return { answers: [{ id: '1', selected: ['通过'] }] }; });
   const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
-  const result = await tool.execute(
-    { title: 'B', items: [{ id: 1, type: 'confirm', label: 'QB' }], wait_ms: 1000 },
-    { agent: { session: { id: 'sess-full-a', cwd: '' } }, signal: new AbortController().signal },
-  );
-  assert.equal(result.surface, 'cards');
-  assert.equal(result.degraded, true);
-  assert.equal(result.surface_reason, 'panel-busy');
-  panel.cancel({ id: liveA.id, session: 'sess-full-a' });
+  try {
+    await assert.rejects(
+      tool.execute(
+        { title: 'B', items: [{ id: 1, type: 'confirm', label: 'QB' }], wait_ms: 1000 },
+        { agent: { session: { id: 'sess-full-a', cwd: '' } }, signal: new AbortController().signal },
+      ),
+      (error) => error.code === 'QUEUE_FULL' && /排队已满/.test(error.message) && /0/.test(error.message),
+    );
+    assert.equal(cards, 0, 'a full queue on the live panel never creates a native-card review');
+    assert.equal(panel.state('sess-full-a').queued.length, 0, 'the rejected review left no queue entry');
+    assert.equal(panel.state('sess-full-a').pending.id, liveA.id, 'the active review is untouched');
+  } finally {
+    panel.cancel({ id: liveA.id, session: 'sess-full-a' });
+  }
 });
 test('A28 a new review without visible assistant prose is refused before the panel or cards appear', async () => {
   const calls = [];

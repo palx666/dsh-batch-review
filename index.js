@@ -63,6 +63,7 @@ export function apply(ctx, rawConfig) {
     waitSliceMs: config.waitSliceMs,
     maxBodyBytes: config.maxBodyBytes,
     virtualThreshold: config.virtualThreshold,
+    maxQueue: config.maxQueue,
     // The Settings → left-nav ［批阅面板］ section reads and writes these through
     // GET/POST /config.
     settings: {
@@ -95,6 +96,7 @@ export function apply(ctx, rawConfig) {
         panel.waitSliceMs = config.waitSliceMs;
         panel.maxBodyBytes = config.maxBodyBytes;
         panel.virtualThreshold = config.virtualThreshold;
+        panel.maxQueue = config.maxQueue;
         return { ...config };
       },
     },

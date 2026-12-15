@@ -399,3 +399,34 @@ test('A4 the old single-record draft shape is migrated, not discarded', () => {
     assert.deepEqual(module.__test.draftFor('legacy-review'), { 7: { selected: ['通过'] } });
   });
 });
+
+test('A4 polish: queued and cross-session notices merge newest-on-top by created_at', () => {
+  const module = loadModule();
+  const ownQueued = [
+    { title: 'own-old', ahead: 1, created_at: '2026-12-15T10:00:00.000Z' },
+    { title: 'own-new', ahead: 2, created_at: '2026-12-15T10:02:00.000Z' },
+  ];
+  const waitingOthers = [
+    { session_id: 'sess-b', title: 'other-mid', count: 1, queued: false, ahead: 0, created_at: '2026-12-15T10:01:00.000Z' },
+    { session_id: 'sess-c', title: 'other-newest', count: 1, queued: true, ahead: 1, created_at: '2026-12-15T10:03:00.000Z' },
+  ];
+  const ordered = module.__test.orderedNoticeEntries(ownQueued, waitingOthers);
+  assert.deepEqual(ordered.map(({ kind, entry }) => kind + ':' + entry.title), [
+    'other:other-newest', 'own:own-new', 'other:other-mid', 'own:own-old',
+  ]);
+  assert.deepEqual(ordered.slice().reverse().map((row) => row.at), [
+    Date.parse('2026-12-15T10:00:00.000Z'),
+    Date.parse('2026-12-15T10:01:00.000Z'),
+    Date.parse('2026-12-15T10:02:00.000Z'),
+    Date.parse('2026-12-15T10:03:00.000Z'),
+  ], 'reading the rendered list from bottom to top is chronological');
+});
+
+test('A4 polish: notice keys separate two reviews in the same session so one dismissal never hides the next', () => {
+  const noticeKey = loadModule().__test.noticeKey;
+  const first = { session_id: 'sess-a', title: 'T', created_at: '2026-12-15T10:00:00.000Z' };
+  const second = { session_id: 'sess-a', title: 'T', created_at: '2026-12-15T10:01:00.000Z' };
+  assert.notEqual(noticeKey(first), noticeKey(second));
+  assert.equal(noticeKey({ ...first }), noticeKey(first));
+  assert.equal(noticeKey(null), '');
+});
