@@ -2,6 +2,29 @@
 
 > This file keeps the English summaries; the detailed per-version history for 1.0.0–1.0.2 lives in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.2.0 — 2026-12-16
+
+### Added
+
+- Reviews from different sessions can now exist at the same time; in the current session you can see notices for reviews started in other sessions and click to jump to them.
+- When the agent starts several reviews in the same session, they queue up; the queue limit can be adjusted (default 10).
+- Submitting or skipping a review now wakes the agent to collect the result when it is not waiting; previously this often ended in a “silent submit” after a timeout.
+
+### Changed
+
+- Timeout policy changed: 15 minutes by default, and 0 means no limit; the wait grows with the item count; the fixed 45-minute cap is gone.
+- With reviews across sessions and the queue, an existing active review in the same session, a full queue or a busy panel no longer falls back to the native question card; the agent is told why and how to keep waiting instead.
+- Advanced settings gained "Wait slice per call", 110s by default (DSH's default tool timeout is 120s).
+- Improved the progress bar display at the top of the panel.
+- DSH 0.3 is supported.
+
+### Fixed
+
+- Fixed a bug where the tool could be called without first writing a visible message to the user.
+- Fixed a way for a subagent to bypass the restriction and start a review.
+- When a review times out, is skipped, is cancelled or its wait is cut short, the receipt to the agent now states the concrete reason and the waiting time.
+- Plus a few other small fixes.
+
 ## 1.1.3 — 2026-12-08
 
 ### Fixed
