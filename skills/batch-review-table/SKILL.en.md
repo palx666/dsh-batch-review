@@ -145,6 +145,9 @@ Pass every item in one call:
   is never a pass**;
 - returned `cancelled: true`: the session was interrupted/cancelled, **there are
   no verdicts**, start the review again.
+- **Several reviews in one call**: pass `reviews: [{ title, items }, ...]` to start several different reviews at once. Requires a live panel; cannot be combined with `items`, `review_id` or `persist`. Returns `batch: true`, `review_ids`, and each review's `review_id` / `queued` / `queue_ahead`; reviews from the same session queue in order, different sessions never wait for each other. Resume each one separately with `{ "review_id": "..." }` — do not pass `items` and do not resend `reviews`. If there is not enough room the whole batch is refused (`QUEUE_FULL`) and none of it is created;
+- **Same-session queueing**: when the session already has a review, a new one queues and returns `pending: true, queued: true, queue_ahead` at once. Read the first line of the report: check whether this is a duplicate or a mistaken review; if it really should wait, keep the `review_id` and resume later with it (do not resend items). The queue limit is the `maxQueue` setting (default 10, range 0–100); over the limit is `QUEUE_FULL` directly, with no native-card fallback. When the panel is held by a review from the same session, the report gives its `review_id` — resume that one instead;
+- **Subagents cannot call it**: a subagent gets `DELEGATED_CALLER`; put any decision the user owes in the final result and let the parent agent ask.
 
 ## When even this does not fit
 
@@ -168,13 +171,16 @@ Pass every item in one call:
    note skipped steps in the receipt.
 6. **Write the prose first, then the panel**: before calling or resuming
    `batch_review`, say in the same turn what you are asking and why; the surface
-   shows only the panel, so a call with no prose leaves the turn blank.
+   shows only the panel, so a call with no prose leaves the turn blank. A new
+   review (including `reviews`) without visible prose in the reply is refused with
+   `PROSE_REQUIRED` and creates no review; resuming with a `review_id` is not gated.
 7. **Resume on `pending`, never stop the turn**: keep the `review_id` and resume
    with that same id until you have the verdicts or the user explicitly cancels; never
    resend the same items — a resend is not a resume. Do not interleave other tool calls
    while waiting (write files or query data after the verdicts arrive), and when the
    `run_code` budget is exhausted, issue the next resume call immediately instead of
    ending the turn.
+8. **Subagents do not call `batch_review`**: they get `DELEGATED_CALLER`; leave the decision in the final result for the parent agent to ask.
 
 ## Fallback: the HTML review page
 

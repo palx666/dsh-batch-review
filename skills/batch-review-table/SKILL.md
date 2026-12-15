@@ -75,6 +75,9 @@ description: Use whenever the user owes a decision — anything where they must 
 - 返回 `pending: true`：面板还开着，只是这次调用等到的**分片**用完了（默认 110 秒，可在 Settings → 批阅面板 → 高级设置「单次等待切片」里改）。这不是失败，也不是通过；已经输入的内容不会丢。**必须**先把 `review_id` 记下来（存进程序变量、写进下一轮参数或文件，保证之后的调用还能取到），再用同一个 id 续等：`batch_review({ "review_id": "<记下的 review_id>" })`（不重复传 items），直到 `pending` 为 `false`。**不要重新发同一批 items**：重发不是续等——面板把同 title + 同 items 的重发当成续等复用只是兜底，正确做法始终是用 `review_id` 续等；
 - **切片 ≠ 总等待**：不传 `wait_ms` 时单次调用等「单次等待切片」（默认 **110 秒**，Settings → 批阅面板 → 高级设置可改），然后返回 `pending` 再续等。切片上限 = max(300 秒, review 总等待)，超了会被截断、`pending` 报告会写请求值与实际值。插件读不到宿主 `run_code` 预算：切片超过程序预算时程序会先被中止，所以别传超过你预算的值（例如 2 分钟预算就传 **60000**）；
 - 等待总上限在设置页以**分钟**调整（默认 15 分钟），**填 0 = 无上限**，此时 review 不会自动超时，可无限期续等；直连（不在 `run_code` 内）想一次等满整次 review，把 `wait_ms` 设到 review 总等待即可；
+- **一次提交多份批阅**：传 `reviews: [{ title, items }, ...]` 可一次发起多份不同批阅；需要面板在线，不能与 `items`、`review_id`、`persist` 同用。返回 `batch: true`、`review_ids` 和每份的 `review_id` / `queued` / `queue_ahead`；同会话按先后排队，不同会话互不等待。再逐份用 `{ "review_id": "..." }` 续等——不要传 `items`，也不要重发 `reviews`。容量不够会整批拒绝（`QUEUE_FULL`），不会创建其中任何一份；
+- **同会话排队**：同会话已有批阅时，新批阅会排队并直接返回 `pending: true, queued: true, queue_ahead`。先看报告头一句：确认是不是重复或误发的批阅；确实要排队就保留 `review_id`，稍后用 `{ "review_id": "..." }` 续等（不要重发 items）。队列上限是设置项 `maxQueue`（默认 10，范围 0–100）；满了直接报 `QUEUE_FULL`，不改用原生卡片。面板被同会话批阅占用时，报告会给出它的 `review_id`，直接续等它；
+- **子代理不能调用**：子代理调用会收到 `DELEGATED_CALLER`；把需要用户决定的问题写进最终结果，交给父代理去问。
 - 返回 `items[].filled`：`false` = 用户没表态，**必须追问，不能当通过**；
 - 返回 `cancelled: true`：会话中断/取消，**没有任何结论**，必须重新发起。
 
@@ -94,8 +97,9 @@ description: Use whenever the user owes a decision — anything where they must 
 3. **未表态 ≠ 通过**：没点过的一律视为未知，必须追问。
 4. **不替用户表态**：用户没回应就不要往下推进，也不要用［应该没问题］代替确认。
 5. **顺序清单有依赖**：从中间开始时提醒；跳过的步骤要在回执里注明。
-6. **先写正文，再弹面板**：调用或续等 `batch_review` 前，同一轮先输出正文——说明在批阅什么、为什么、重点看哪几条。界面只显示面板，没有正文时这一轮是空白的。
+6. **先写正文，再弹面板**：调用或续等 `batch_review` 前，同一轮先输出正文——说明在批阅什么、为什么、重点看哪几条。界面只显示面板，没有正文时这一轮是空白的。新建批阅（含 `reviews`）时工具会检查本轮的可见正文，没有就以 `PROSE_REQUIRED` 拒绝且不创建批阅；用 `review_id` 续等不受此检查影响。
 7. **pending 必须续等、不得收尾**：返回 `pending: true` 时先保存 `review_id`，再用同一个 id 续等；不要重新发同一批 items（重发不是续等）。**不得在 `pending` 后结束本轮对话**——继续续等直到拿到答案或用户明确取消；等待期间不插入别的工具调用（写文件、查数据都等答案到手后做）；`run_code` 预算耗尽时立刻再发一次续等调用，不要在两次调用之间结束回合。
+8. **子代理不要调用 `batch_review`**：会被 `DELEGATED_CALLER` 拒绝；把需要用户决定的问题交给父代理。
 
 ## 回退：HTML 批阅页
 
