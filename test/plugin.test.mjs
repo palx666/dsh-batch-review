@@ -1487,6 +1487,35 @@ test('A4 reviews: rolling back a failed batch never cancels a pre-existing revie
   panel.cancel({ id: existing.id, session: 'sess-reuse' });
 });
 
+test('A4 reviews: a mixed batch rolls back only a fresh review and keeps the reused one live (round13-1 self-review)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const existing = panel.begin({ title: '既有', items: [{ id: '1', question: 'Q1' }], sessionId: 'sess-mixed-r13', timeoutMs: 30000, queue: true });
+  existing.promise.catch(() => {});
+  const originalBegin = panel.begin.bind(panel);
+  let calls = 0;
+  panel.begin = (request) => {
+    calls += 1;
+    if (calls === 3) throw new Error('boom after mixed batch');
+    return originalBegin(request);
+  };
+  const tool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel, panelThreshold: 1 });
+  const run = { agent: { session: { id: 'sess-mixed-r13', cwd: '' }, cwd: '' }, signal: new AbortController().signal };
+  await assert.rejects(tool.execute({ reviews: [
+    { title: '新1', items: [{ id: 1, type: 'confirm', label: 'new' }] },
+    { title: '既有', items: [{ id: 1, type: 'confirm', label: 'Q1' }] },
+    { title: '新2', items: [{ id: 1, type: 'confirm', label: 'x' }] },
+  ] }, run), /boom after mixed batch/);
+  assert.equal(panel.peek(existing.id), existing.review, 'the reused review is still live');
+  assert.equal(existing.review.settled, false);
+  assert.equal(panel.state('sess-mixed-r13').pending.id, existing.id);
+  assert.deepEqual(panel.state('sess-mixed-r13').queued, []);
+  assert.equal(panel.recentReviews.length, 0, 'the rolled-back fresh review was not cached');
+  panel.submit({ id: existing.id, session: 'sess-mixed-r13', answers: [{ id: '1', selected: ['ok'] }] });
+  await existing.promise;
+  assert.equal(existing.review.settled, true, 'the reused review still accepts the user answer');
+  assert.equal(panel.recent(existing.id).settled, true);
+});
 test('A4 reviews: a clamped pending report names the real ceiling instead of NaN (round13-2)', async () => {
   const panel = new BatchReviewPanel({ timeoutMs: 120000, waitSliceMs: 900000, unrefTimer: false });
   panel.touch();

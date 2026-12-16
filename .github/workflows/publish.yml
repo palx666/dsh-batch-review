@@ -47,5 +47,10 @@ jobs:
         run: |
           npm install -g npm@12.2.3
           npm --version
+      # A22: npm blocks all external images (CSP img-src 'self'). Swap the
+      # README badges for text links in this CI checkout only; the committed
+      # GitHub READMEs keep their badges. Must run before packaging/publish.
+      - name: Generate the npm README without external badge images (A22)
+        run: node scripts/npm-readme.mjs
       - name: Publish
         run: npm publish --provenance --access public
