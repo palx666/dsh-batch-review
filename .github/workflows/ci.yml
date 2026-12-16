@@ -49,11 +49,11 @@ jobs:
           # test file turns CI red instead of passing on a green pipeline. Node
           # 20/22/24 all report the same clean count; the difference between the
           # two OSes is the three win32-only persist probes (UNC, ADS, device
-          # names). 281/278 = the 1.2.0 suite, including the release-review
-          # regression tests (batch resume, QUEUE_FULL, session boundary, etc.).
+          # names). 287/284 = the 1.2.0 suite including the round-13 review
+          # regressions (rollback reuse, clamped report, bounded settled cache).
           case '${{ matrix.os }}' in
-            windows-*) expected=281 ;;
-            *)         expected=278 ;;
+            windows-*) expected=287 ;;
+            *)         expected=284 ;;
           esac
           [ "$tests" -eq "$expected" ] \
             || { echo "::error::ran $tests tests; expected exactly $expected"; exit 1; }

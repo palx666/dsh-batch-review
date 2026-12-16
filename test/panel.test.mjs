@@ -975,6 +975,30 @@ test('the settled cache is bounded per session and does not evict another sessio
   assert.notEqual(p.recent(settled[3].id), null, 'the other session keeps its own settled reviews');
 });
 
+test('the settled cache has a global LRU bound and releases the agent after settling (round13-3)', async () => {
+  const p = panel({ maxQueue: 0 });
+  const agent = { followup() {} };
+  const first = p.begin({ title: 'first', items: [], sessionId: 'sess-first', agent });
+  assert.equal(first.review.agent, agent);
+  p.submit({ id: first.id, session: 'sess-first', answers: [] });
+  await first.promise;
+  assert.equal(first.review.agent, null, 'the settled record no longer retains the agent');
+  const ids = [];
+  for (let session = 0; session < 168; session += 1) {
+    for (let index = 0; index < 3; index += 1) {
+      const sid = `sess-cap-${session}`;
+      const started = p.begin({ title: `cap-${session}-${index}`, items: [], sessionId: sid });
+      p.submit({ id: started.id, session: sid, answers: [] });
+      await started.promise;
+      ids.push(started.id);
+    }
+  }
+  assert.equal(p.recentReviews.length, 500, 'the settled cache is capped globally at 500 entries');
+  assert.equal(p.recent(ids[0]), null, 'the oldest settlement is evicted at the global bound');
+  assert.notEqual(p.recent(ids[ids.length - 1]), null, 'the newest settlement is still collectable');
+  for (const id of ids.slice(-3)) assert.notEqual(p.recent(id), null, 'the latest session keeps its own batch');
+});
+
 test('a submit while the agent is still running steers a wake message into its next step, without cancel (BUG-014)', async () => {
   const p = panel();
   const calls = [];

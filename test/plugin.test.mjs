@@ -1421,6 +1421,22 @@ test('A4 reviews: duplicate entries in one batch are refused instead of collapsi
   assert.deepEqual(panel.state('sess-multi-duplicate').queued, []);
 });
 
+test('A4 reviews: a non-null review_id is refused with reviews even when it was not a usable string (round13-4)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const tool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel, panelThreshold: 1 });
+  const run = { agent: { session: { id: 'sess-rid-guard', cwd: '' }, cwd: '' }, signal: new AbortController().signal };
+  for (const review_id of [123, '   ', '']) {
+    await assert.rejects(
+      tool.execute({ review_id, reviews: [{ title: 'x', items: [{ id: 1, label: 'x' }] }] }, run),
+      /不能与 review_id 同时传/,
+      `review_id ${JSON.stringify(review_id)} must not be silently ignored`,
+    );
+  }
+  assert.equal(panel.state('sess-rid-guard').pending, null);
+  assert.deepEqual(panel.state('sess-rid-guard').queued, []);
+});
+
 test('A4 reviews: a begin failure midway rolls back reviews already created in that batch (N13)', async () => {
   const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
   panel.touch();
@@ -1444,6 +1460,55 @@ test('A4 reviews: a begin failure midway rolls back reviews already created in t
   assert.equal(calls, 2);
   assert.equal(panel.state('sess-rollback').pending, null, 'the first created review was rolled back');
   assert.deepEqual(panel.state('sess-rollback').queued, []);
+  assert.equal(panel.recentReviews.length, 0, 'a rolled-back review is not kept in the settled cache');
+});
+
+test('A4 reviews: rolling back a failed batch never cancels a pre-existing review it reused (round13-1)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const existing = panel.begin({
+    title: '既有', items: [{ id: '1', question: 'Q1' }], sessionId: 'sess-reuse', timeoutMs: 30000, queue: true,
+  });
+  existing.promise.catch(() => {});
+  const controller = new AbortController();
+  const tool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel, panelThreshold: 1 });
+  const run = { agent: { session: { id: 'sess-reuse', cwd: '' }, cwd: '' }, signal: controller.signal };
+  controller.abort();
+  await assert.rejects(
+    tool.execute({ reviews: [
+      { title: '既有', items: [{ id: 1, type: 'confirm', label: 'Q1' }] },
+      { title: '新组', items: [{ id: 1, type: 'confirm', label: 'Q2' }] },
+    ] }, run),
+    (error) => error.code === 'CANCELLED',
+  );
+  assert.equal(panel.peek(existing.id), existing.review, 'the reused review stays live after the failed batch');
+  assert.equal(existing.review.settled, false);
+  assert.equal(existing.review.error, null);
+  panel.cancel({ id: existing.id, session: 'sess-reuse' });
+});
+
+test('A4 reviews: a clamped pending report names the real ceiling instead of NaN (round13-2)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 120000, waitSliceMs: 900000, unrefTimer: false });
+  panel.touch();
+  const tool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel, panelThreshold: 1 });
+  const controller = new AbortController();
+  const run = { agent: { session: { id: 'sess-clamp-report', cwd: '' }, cwd: '' }, signal: controller.signal };
+  const timer = setTimeout(() => controller.abort(), 20);
+  let result;
+  try {
+    result = await tool.execute({ title: '截断', items: [{ id: 1, type: 'confirm', label: 'Q' }] }, run);
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.equal(result.pending, true, 'the host abort ended the wait without settling the review');
+  assert.ok(result.review_id);
+  assert.match(result.report_text, /本次请求等待 900 秒/, 'the configured default slice is named as requested');
+  assert.match(result.report_text, /本次调用的等待上限 300 秒/);
+  assert.doesNotMatch(result.report_text, /NaN/);
+  const live = panel.peek(result.review_id);
+  assert.ok(live, 'the review stays resumable after the truncated slice');
+  live.promise.catch(() => {});
+  panel.cancel({ id: result.review_id, session: 'sess-clamp-report' });
 });
 
 test('A4 reviews: every submitted review in a batch stays resumable in order (P0)', async () => {

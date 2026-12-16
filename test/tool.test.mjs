@@ -290,6 +290,12 @@ test('a missing panel timeout defaults instead of becoming unlimited', () => {
   assert.equal(liveWaitMs({ timeoutMs: null }, 3), 900_000, 'a null timeout is not the 0 = unlimited setting');
 });
 
+test('a non-number panel timeout falls back to the default instead of 0 = unlimited (round13-5)', () => {
+  for (const timeoutMs of ['0', '', false, NaN, '30000']) {
+    assert.equal(liveWaitMs({ timeoutMs }, 3), 900_000, `${String(timeoutMs)} is not a numeric configuration`);
+  }
+});
+
 test('wait_ms may wait as long as the review itself allows', () => {
   assert.equal(sliceOf({ wait_ms: 900_000 }, 900_000), 900_000, 'a direct call can wait the whole review');
   assert.equal(sliceOf({ wait_ms: 600_000 }, 900_000), 600_000);
@@ -334,6 +340,16 @@ test('a clamped wait names the effective ceiling and the time actually waited', 
 test('a configured default slice is still bounded by the call ceiling', () => {
   assert.deepEqual(clampSlice({}, 300_000, 900_000), { ms: 300_000, requestedMs: 900_000, clamped: true });
   assert.deepEqual(clampSlice({}, Infinity, 900_000), { ms: 900_000, requestedMs: null, clamped: false });
+});
+test('pendingReport reads a clampSlice result whose ceiling is in ms (round13-2)', () => {
+  for (const cut of [clampSlice({}, 300_000, 900_000), clampSlice({ wait_ms: 600_000 }, 300_000)]) {
+    const text = pendingReport('T', 'br-1', 3, 'zh', 5, cut);
+    assert.match(text, /本次调用的等待上限 300 秒/);
+    assert.doesNotMatch(text, /NaN/);
+  }
+  const english = pendingReport('T', 'br-1', 3, 'en', 5, clampSlice({ wait_ms: 600_000 }, 300_000));
+  assert.match(english, /ceiling of 300s/);
+  assert.doesNotMatch(english, /NaN/);
 });
 test('A4 a queued review report tells the assistant how many reviews are ahead and asks it to re-check', () => {
   const zh = pendingReport('T', 'br-q', 2, 'zh', 0, null, { queued: true, ahead: 3 });
