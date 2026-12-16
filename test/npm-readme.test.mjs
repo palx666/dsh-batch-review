@@ -16,7 +16,10 @@ test('A22 the npm README replaces both external badges with plain text links and
     const lines = source.split('\n');
     const output = npmReadme(source, lang);
     const converted = output.split('\n');
-    assert.equal(converted[2], `[${label}](${CI_URL}) · [Powered by DeepSeek Harness](${DSH_URL})`);
+    assert.equal(converted[2].replace(/\r$/, ''), `[${label}](${CI_URL}) · [Powered by DeepSeek Harness](${DSH_URL})`);
+    if (lines[2].endsWith('\r')) {
+      assert.ok(converted[2].endsWith('\r'), 'the checkout line ending (CRLF) is preserved');
+    }
     assert.equal(converted.length, lines.length, 'no line is added or lost');
     assert.deepEqual(converted.slice(0, 2), lines.slice(0, 2));
     assert.deepEqual(converted.slice(3), lines.slice(3), 'the rest of the document is untouched');
