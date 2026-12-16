@@ -172,8 +172,10 @@ Pass every item in one call:
 6. **Write the prose first, then the panel**: before calling or resuming
    `batch_review`, say in the same turn what you are asking and why; the surface
    shows only the panel, so a call with no prose leaves the turn blank. A new
-   review (including `reviews`) without visible prose in the reply is refused with
-   `PROSE_REQUIRED` and creates no review; resuming with a `review_id` is not gated.
+   review (including `reviews`) requires non-blank visible prose in the assistant
+   message that issues the call, before its first tool-call block; otherwise it
+   is refused with `PROSE_REQUIRED` and creates no review. Resuming with a
+   `review_id` is not gated.
 7. **Resume on `pending`, never stop the turn**: keep the `review_id` and resume
    with that same id until you have the verdicts or the user explicitly cancels; never
    resend the same items — a resend is not a resume. Do not interleave other tool calls

@@ -357,10 +357,12 @@ test('an already-aborted signal is refused before the review is queued', () => {
   assert.equal(p.state().pending, null);
 });
 
-test('state carries the configured virtual threshold', () => {
-  const p = new BatchReviewPanel({ timeoutMs: 50, unrefTimer: false, virtualThreshold: 42 });
+test('state carries the configured virtual threshold and queue limit', () => {
+  const p = new BatchReviewPanel({ timeoutMs: 50, unrefTimer: false, virtualThreshold: 42, maxQueue: 7 });
   assert.equal(p.state().virtual_threshold, 42);
+  assert.equal(p.state().max_queue, 7, 'the client uses this for its per-tab draft budget');
   assert.equal(new BatchReviewPanel({}).state().virtual_threshold, 500, 'default');
+  assert.equal(new BatchReviewPanel({}).state().max_queue, 10, 'the default queue limit is reported too');
 });
 
 test('the configured body cap is used instead of the module default', async () => {
@@ -936,21 +938,41 @@ test('a non-queueing same-session conflict names the holding review and its sess
   p.cancel({ id: live.id, session: 'sess-a' });
 });
 
-test('recent() keeps several settled reviews so a woken caller can still resume (BUG-013)', async () => {
+test('recent() keeps every settled review of a same-session batch collectable (BUG-013, P0)', async () => {
   const p = panel();
   const settled = [];
-  for (const name of ['A', 'B', 'C', 'D']) {
-    const started = p.begin({ title: name, items: [] });
-    p.submit({ id: started.id, answers: [{ id: '1', selected: [name] }] });
+  for (let index = 0; index < p.maxQueue + 1; index += 1) {
+    const started = p.begin({ title: `T${index}`, items: [], sessionId: 'sess-batch' });
+    p.submit({ id: started.id, session: 'sess-batch', answers: [{ id: '1', selected: [`v${index}`] }] });
     await started.promise;
     settled.push(started);
   }
-  assert.equal(p.recent(settled[0].id), null, 'the ring is bounded (capacity 3)');
-  assert.notEqual(p.recent(settled[1].id), null, 'B is still collectable after C and D settled');
-  assert.notEqual(p.recent(settled[2].id), null);
-  assert.notEqual(p.recent(settled[3].id), null);
-  assert.deepEqual(p.recentAnswer(settled[1].id), { answers: [{ id: '1', selected: ['B'] }] });
-  assert.equal(p.lastReview.id, settled[3].id, 'lastReview still names the newest settlement');
+  for (const started of settled) {
+    assert.notEqual(p.recent(started.id), null, `${started.id} is still collectable`);
+  }
+  assert.deepEqual(p.recentAnswer(settled[0].id), { answers: [{ id: '1', selected: ['v0'] }] });
+  assert.equal(p.lastReview.id, settled[settled.length - 1].id, 'lastReview still names the newest settlement');
+});
+
+test('the settled cache is bounded per session and does not evict another session batch (P0)', async () => {
+  const p = panel({ maxQueue: 2 });
+  const settled = [];
+  for (const session of ['sess-a', 'sess-b']) {
+    for (let index = 0; index < 3; index += 1) {
+      const started = p.begin({ title: `${session}-${index}`, items: [], sessionId: session });
+      p.submit({ id: started.id, session, answers: [{ id: '1', selected: ['ok'] }] });
+      await started.promise;
+      settled.push(started);
+    }
+  }
+  for (const started of settled) {
+    assert.notEqual(p.recent(started.id), null, `${started.id} survived the other session's settlements`);
+  }
+  const overflow = p.begin({ title: 'sess-a-overflow', items: [], sessionId: 'sess-a' });
+  p.submit({ id: overflow.id, session: 'sess-a', answers: [{ id: '1', selected: ['ok'] }] });
+  await overflow.promise;
+  assert.equal(p.recent(settled[0].id), null, 'the oldest entry of the same session is still bounded');
+  assert.notEqual(p.recent(settled[3].id), null, 'the other session keeps its own settled reviews');
 });
 
 test('a submit while the agent is still running steers a wake message into its next step, without cancel (BUG-014)', async () => {

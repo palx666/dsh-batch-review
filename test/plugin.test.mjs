@@ -1128,6 +1128,25 @@ test('a settled review cannot be resumed from another session either', async () 
   const owned = await tool.execute({ review_id: first.review_id }, runA);
   assert.equal(owned.items[0].verdict, '通过');
 });
+test('a caller without a session id cannot resume a pinned live or settled review (N7)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  const live = panel.begin({ title: 'T', items: [{ id: '1', question: 'Q' }], sessionId: 'sess-owner' });
+  live.promise.catch(() => {});
+  const tool = makeBatchReviewTool(makeCtx(async () => { throw new Error('native card must not be used'); }), { panel, panelThreshold: 1 });
+  const runNoSession = { agent: { session: { cwd: '' }, cwd: '' }, signal: new AbortController().signal };
+  await assert.rejects(
+    tool.execute({ review_id: live.id, wait_ms: 1000 }, runNoSession),
+    (error) => /另一个会话|another session/.test(String(error.message)),
+    'a caller without a session id cannot resume a pinned live review',
+  );
+  panel.submit({ id: live.id, session: 'sess-owner', answers: [{ id: '1', selected: ['通过'] }] });
+  await live.promise;
+  await assert.rejects(
+    tool.execute({ review_id: live.id }, runNoSession),
+    (error) => /另一个会话|another session/.test(String(error.message)),
+    'a caller without a session id cannot read a pinned settled review either',
+  );
+});
 test('A4 a different-session review becomes active beside an existing panel instead of degrading to cards', async () => {
   const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
   panel.touch();
@@ -1197,7 +1216,7 @@ test('A4 a full same-session queue is rejected directly instead of falling back 
         { title: 'B', items: [{ id: 1, type: 'confirm', label: 'QB' }], wait_ms: 1000 },
         { agent: { session: { id: 'sess-full-a', cwd: '' } }, signal: new AbortController().signal },
       ),
-      (error) => error.code === 'QUEUE_FULL' && /排队已满/.test(error.message) && /0/.test(error.message),
+      (error) => error.code === 'QUEUE_FULL' && error.queue_full === true && /排队已满/.test(error.message) && /0/.test(error.message),
     );
     assert.equal(cards, 0, 'a full queue on the live panel never creates a native-card review');
     assert.equal(panel.state('sess-full-a').queued.length, 0, 'the rejected review left no queue entry');
@@ -1360,6 +1379,10 @@ test('A4 reviews: invalid entries, mixed inputs and an offline panel are refused
     tool.execute({ reviews: [{ title: 'ok', items: [{ id: 1 }] }], items: [{ id: 1 }] }, run),
     /不能与 items 同时传/,
   );
+  await assert.rejects(
+    tool.execute({ review_id: 'br-unknown-or-live', reviews: [{ title: 'ok', items: [{ id: 1 }] }] }, run),
+    /不能与 review_id 同时传/,
+  );
   await assert.rejects(tool.execute({ reviews: [] }, run), /非空数组/);
   const offlinePanel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
   const offlineTool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel: offlinePanel, panelThreshold: 1 });
@@ -1376,10 +1399,73 @@ test('A4 reviews: queue capacity is checked atomically before any review is crea
   const run = { agent: { session: { id: 'sess-multi-cap', cwd: '' }, cwd: '' }, signal: new AbortController().signal };
   await assert.rejects(
     tool.execute({ reviews: [{ title: 'a', items: [{ id: 1 }] }, { title: 'b', items: [{ id: 1 }] }, { title: 'c', items: [{ id: 1 }] }] }, run),
-    /最多还能接收 2 份新批阅/,
+    (error) => error.code === 'QUEUE_FULL' && error.queue_full === true && /最多还能接收 2 份新批阅/.test(error.message),
   );
   assert.equal(panel.state('sess-multi-cap').pending, null);
   assert.deepEqual(panel.state('sess-multi-cap').queued, []);
+});
+
+test('A4 reviews: duplicate entries in one batch are refused instead of collapsing to one review (N4)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const tool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel, panelThreshold: 1 });
+  const run = { agent: { session: { id: 'sess-multi-duplicate', cwd: '' }, cwd: '' }, signal: new AbortController().signal };
+  await assert.rejects(
+    tool.execute({ reviews: [
+      { title: '重复组', items: [{ id: 1, type: 'confirm', label: 1 }] },
+      { title: '重复组', items: [{ id: 1, type: 'confirm', label: '1' }] },
+    ] }, run),
+    /重复/,
+  );
+  assert.equal(panel.state('sess-multi-duplicate').pending, null, 'the duplicate batch created no review');
+  assert.deepEqual(panel.state('sess-multi-duplicate').queued, []);
+});
+
+test('A4 reviews: a begin failure midway rolls back reviews already created in that batch (N13)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const originalBegin = panel.begin.bind(panel);
+  let calls = 0;
+  panel.begin = (request) => {
+    calls += 1;
+    if (calls === 2) throw new Error('simulated begin failure');
+    return originalBegin(request);
+  };
+  const tool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel, panelThreshold: 1 });
+  const run = { agent: { session: { id: 'sess-rollback', cwd: '' }, cwd: '' }, signal: new AbortController().signal };
+  await assert.rejects(
+    tool.execute({ reviews: [
+      { title: 'a', items: [{ id: 1 }] },
+      { title: 'b', items: [{ id: 1 }] },
+      { title: 'c', items: [{ id: 1 }] },
+    ] }, run),
+    /simulated begin failure/,
+  );
+  assert.equal(calls, 2);
+  assert.equal(panel.state('sess-rollback').pending, null, 'the first created review was rolled back');
+  assert.deepEqual(panel.state('sess-rollback').queued, []);
+});
+
+test('A4 reviews: every submitted review in a batch stays resumable in order (P0)', async () => {
+  const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+  panel.touch();
+  const tool = makeBatchReviewTool(makeCtx(async () => ({ answers: [] })), { panel, panelThreshold: 1 });
+  const run = { agent: { session: { id: 'sess-multi-many', cwd: '' }, cwd: '' }, signal: new AbortController().signal };
+  const batch = await tool.execute({
+    reviews: Array.from({ length: 5 }, (_, index) => ({
+      title: `组${index}`,
+      items: [{ id: 1, type: 'confirm', label: `Q${index}` }],
+    })),
+  }, run);
+  assert.equal(batch.review_ids.length, 5);
+  for (const id of batch.review_ids) {
+    panel.submit({ id, session: 'sess-multi-many', answers: [{ id: '1', selected: ['通过'] }] });
+  }
+  for (let index = 0; index < batch.review_ids.length; index += 1) {
+    const result = await tool.execute({ review_id: batch.review_ids[index] }, run);
+    assert.equal(result.title, `组${index}`);
+    assert.equal(result.items[0].verdict, '通过');
+  }
 });
 
 test('A28 the reviews entry is gated on visible assistant prose as well', async () => {

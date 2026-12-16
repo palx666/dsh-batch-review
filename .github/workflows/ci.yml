@@ -49,16 +49,14 @@ jobs:
           # test file turns CI red instead of passing on a green pipeline. Node
           # 20/22/24 all report the same clean count; the difference between the
           # two OSes is the three win32-only persist probes (UNC, ADS, device
-          # names). 258/255 = the 1.2.0 suite: the 1.1.4 baseline (232) plus the
-          # A3 progress row, A4 per-session panels / same-session queue notice /
-          # per-review drafts / cross-session notices, A28 preamble-gate and the
-          # A35 reviews-array entry tests.
+          # names). 281/278 = the 1.2.0 suite, including the release-review
+          # regression tests (batch resume, QUEUE_FULL, session boundary, etc.).
           case '${{ matrix.os }}' in
-            windows-*) expected=258 ;;
-            *)         expected=255 ;;
+            windows-*) expected=281 ;;
+            *)         expected=278 ;;
           esac
-          [ "$tests" -ge "$expected" ] \
-            || { echo "::error::only $tests tests ran; expected at least $expected"; exit 1; }
+          [ "$tests" -eq "$expected" ] \
+            || { echo "::error::ran $tests tests; expected exactly $expected"; exit 1; }
           grep -Eq '^# fail 0$' /tmp/node-test.tap \
             || { echo "::error::node --test reported a non-zero fail count"; exit 1; }
           grep -Eq '^# cancelled 0$' /tmp/node-test.tap \

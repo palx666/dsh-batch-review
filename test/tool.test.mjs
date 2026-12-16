@@ -285,6 +285,11 @@ test('a zero panel timeout means the review waits without a limit', () => {
   }, 'an unlimited ceiling accepts the requested wait');
 });
 
+test('a missing panel timeout defaults instead of becoming unlimited', () => {
+  assert.equal(liveWaitMs(null, 3), 900_000, 'a null panel keeps the default base');
+  assert.equal(liveWaitMs({ timeoutMs: null }, 3), 900_000, 'a null timeout is not the 0 = unlimited setting');
+});
+
 test('wait_ms may wait as long as the review itself allows', () => {
   assert.equal(sliceOf({ wait_ms: 900_000 }, 900_000), 900_000, 'a direct call can wait the whole review');
   assert.equal(sliceOf({ wait_ms: 600_000 }, 900_000), 600_000);
@@ -327,7 +332,7 @@ test('a clamped wait names the effective ceiling and the time actually waited', 
 });
 
 test('a configured default slice is still bounded by the call ceiling', () => {
-  assert.deepEqual(clampSlice({}, 300_000, 900_000), { ms: 300_000, requestedMs: null, clamped: false });
+  assert.deepEqual(clampSlice({}, 300_000, 900_000), { ms: 300_000, requestedMs: 900_000, clamped: true });
   assert.deepEqual(clampSlice({}, Infinity, 900_000), { ms: 900_000, requestedMs: null, clamped: false });
 });
 test('A4 a queued review report tells the assistant how many reviews are ahead and asks it to re-check', () => {

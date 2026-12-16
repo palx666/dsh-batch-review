@@ -392,6 +392,24 @@ test('A4 drafts survive switching between reviews/sessions and are restored afte
   });
 });
 
+test('draft retention scales with a raised same-session queue limit and keeps at least 20', () => {
+  const module = loadModule();
+  assert.equal(module.__test.draftLimitForQueue(undefined), 20);
+  assert.equal(module.__test.draftLimitForQueue(3), 20);
+  assert.equal(module.__test.draftLimitForQueue(10), 20);
+  assert.equal(module.__test.draftLimitForQueue(100), 101);
+  withSessionStorage(() => {
+    const fresh = loadModule();
+    assert.equal(fresh.__test.noteQueueLimit(100), 101);
+    for (let index = 0; index < 101; index += 1) {
+      fresh.__test.saveDraftFor(`br-${index}`, { 1: { selected: ['通过'] } });
+    }
+    assert.deepEqual(fresh.__test.draftFor('br-0'), { 1: { selected: ['通过'] } }, 'the whole queue-derived budget is kept');
+    fresh.__test.saveDraftFor('br-101', { 1: { selected: ['通过'] } });
+    assert.deepEqual(fresh.__test.draftFor('br-0'), {}, 'the oldest draft is evicted only past the raised limit');
+  });
+});
+
 test('A4 the old single-record draft shape is migrated, not discarded', () => {
   withSessionStorage((store) => {
     store.set('dsh-batch-review:draft', JSON.stringify({ id: 'legacy-review', draft: { 7: { selected: ['通过'] } } }));

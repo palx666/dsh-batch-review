@@ -13,7 +13,7 @@
 ### Changed
 
 - Timeout policy changed: 15 minutes by default, and 0 means no limit; the wait grows with the item count; the fixed 45-minute cap is gone.
-- With reviews across sessions and the queue, an existing active review in the same session, a full queue or a busy panel no longer falls back to the native question card; the agent is told why and how to keep waiting instead.
+- With reviews across sessions and the queue, while the panel is live, an existing active review in the same session, a full queue or a busy panel no longer falls back to the native question card; instead the agent is told why and how to resume waiting.
 - Advanced settings gained "Wait slice per call", 110s by default (DSH's default tool timeout is 120s).
 - Improved the progress bar display at the top of the panel.
 - DSH 0.3 is supported.
@@ -22,7 +22,7 @@
 
 - Fixed a bug where the tool could be called without first writing a visible message to the user.
 - Fixed a way for a subagent to bypass the restriction and start a review.
-- When a review times out, is skipped, is cancelled or its wait is cut short, the receipt to the agent now states the concrete reason and the waiting time.
+- When a review times out, is skipped or is cancelled, the receipt to the agent now states the concrete reason; when a wait is cut short it reports the requested and actual wait.
 - Plus a few other small fixes.
 
 ## 1.1.3 — 2026-12-08
