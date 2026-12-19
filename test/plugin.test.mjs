@@ -177,6 +177,74 @@ test('execute persists the result when persist is set', async () => {
   }
 });
 
+test('A36 a settled receipt takes answered_at once and shares it with the persisted payload', async () => {
+  const dir = await mkdtemp(path.join(process.cwd(), '.tmp-a36-persist-'));
+  const target = path.join(dir, 'result.json');
+  const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));
+  apply(ctx);
+  const original = Date.prototype.toISOString;
+  let reads = 0;
+  Date.prototype.toISOString = function () {
+    reads += 1;
+    return `2026-12-19T08:00:0${reads}.000Z`;
+  };
+  try {
+    const result = await ctx.registered.tool.execute(
+      { title: 'A36 answered_at', persist: target, items: [{ id: 1, type: 'confirm' }] },
+      exec,
+    );
+    assert.equal(result.pending, false);
+    assert.equal(result.cancelled, false);
+    assert.equal(result.answered_at, '2026-12-19T08:00:01.000Z');
+    assert.equal(reads, 1, 'finish reads the host clock once for both copies');
+    const saved = JSON.parse(await readFile(target, 'utf8'));
+    assert.equal(saved.answered_at, result.answered_at, 'persisted and returned receipts share the same timestamp');
+  } finally {
+    Date.prototype.toISOString = original;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('A36 pending and cancelled results carry no answered_at; a settled resume does', async () => {
+  const release = keepLoopAlive();
+  try {
+    const panel = new BatchReviewPanel({ timeoutMs: 30000, unrefTimer: false });
+    panel.touch();
+    const ctx = makeCtx(async () => { throw new Error('native card must not be used'); });
+    const tool = makeBatchReviewTool(ctx, { panel, panelThreshold: 1 });
+    const agent = { session: { id: 'sess-a36-field', cwd: '' }, cwd: '', status: 'idle' };
+    const run = { agent, signal: new AbortController().signal };
+
+    const first = await tool.execute(
+      { title: 'A36 pending', items: [{ id: 1, type: 'confirm', op: 'A' }], wait_ms: 1000 },
+      run,
+    );
+    assert.equal(first.pending, true);
+    assert.equal('answered_at' in first, false, 'a pending receipt has no settlement time');
+    panel.submit({ id: first.review_id, session: 'sess-a36-field', answers: [{ id: '1', selected: ['通过'] }] });
+    const settled = await tool.execute({ review_id: first.review_id, wait_ms: 1000 }, run);
+    assert.equal(settled.pending, false);
+    assert.equal(typeof settled.answered_at, 'string', 'a settled receipt carries answered_at');
+    assert.match(settled.answered_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
+    const second = await tool.execute(
+      { title: 'A36 cancelled', items: [{ id: 1, type: 'confirm', op: 'B' }], wait_ms: 1000 },
+      run,
+    );
+    assert.equal(second.pending, true);
+    assert.equal('answered_at' in second, false);
+    const waiting = tool.execute({ review_id: second.review_id, wait_ms: 5000 }, run);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    panel.cancel({ id: second.review_id, session: 'sess-a36-field', reason: 'skipped' });
+    const cancelled = await waiting;
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(cancelled.cancel_reason, 'SKIPPED');
+    assert.equal('answered_at' in cancelled, false, 'a cancelled receipt has no settlement time');
+  } finally {
+    release();
+  }
+});
+
 test('persist outside the cwd subtree is refused by default', async () => {
   const target = path.join(tmpdir(), 'batch-review-outside-' + process.pid + '.json');
   const ctx = makeCtx(async () => ({ answers: [{ id: '1', selected: ['通过'] }] }));

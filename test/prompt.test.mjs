@@ -43,8 +43,16 @@ test('registerPrompt tolerates a composition without systemPrompt', () => {
 });
 
 test('the routing text stays short and names both tools', () => {
-  assert.ok(PROMPT_TEXT.length < 400, 'prompt sections are paid on every request');
+  assert.ok(PROMPT_TEXT.length < 650, 'prompt sections are paid on every request');
   assert.match(PROMPT_TEXT, /batch_review/);
   assert.match(PROMPT_TEXT, /ask_user_question/);
   assert.match(PROMPT_TEXT, /not an approval|never assume/i);
+});
+
+test('the prompt ends with the answered_at rule for settled receipts', () => {
+  const rule =
+    "A settled review's answered_at is the plugin's host-clock time (ISO 8601 UTC); " +
+    'use it for the approval-completion time only when the receipt shows every item approved. ' +
+    'A receipt without answered_at carries no recorded settlement time.';
+  assert.ok(PROMPT_TEXT.endsWith('never assume it passed. ' + rule));
 });
