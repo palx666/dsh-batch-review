@@ -68,6 +68,9 @@ MAX_ANSWER = 4000
 MAX_NOTE = 4000
 MAX_GENERATED = 64
 ITEM_TYPES = {"confirm", "choice", "bool", "scale", "text"}
+# 页面 / 收集器协议版本（唯一来源，A19 / P3-4）：build 把它嵌入页面，collect_server 用它校验提交。
+# 两者不匹配时页面拒绝提交并回退「复制结果」，收集器拒绝不匹配的 /submit。
+PROTOCOL_VERSION = "2"
 
 
 def js_json(obj):
@@ -253,7 +256,7 @@ def safe_cell(value):
     return text
 
 
-_PLACEHOLDER = re.compile(r"/\*__(REVIEW_DATA|REVIEW_TOKEN|REVIEW_PATH)__\*/")
+_PLACEHOLDER = re.compile(r"/\*__(REVIEW_DATA|REVIEW_TOKEN|REVIEW_PATH|REVIEW_VERSION)__\*/")
 
 
 def render_html(data, token="", path=None):
@@ -266,6 +269,7 @@ def render_html(data, token="", path=None):
     with open(TEMPLATE, encoding="utf-8") as f:
         tpl = f.read()
     values = {"REVIEW_DATA": js_json(data), "REVIEW_TOKEN": js_json(token)}
+    values["REVIEW_VERSION"] = js_json(PROTOCOL_VERSION)
     if path is not None:
         values["REVIEW_PATH"] = js_json(os.path.abspath(path))
 

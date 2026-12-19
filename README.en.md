@@ -56,6 +56,8 @@ Under **Advanced** there are also `waitSliceMs` (per-call wait slice, 110000 ms 
 
 **Requirements**: DeepSeek Harness `>=0.2.1-rc.3 <0.2.2 || >=0.2.2-rc.1 <=0.2.2 || >=0.2.3-alpha.1 <0.2.4 || >=0.3.0-alpha.1 <=0.3.0`, Node.js `>=20`. No runtime dependencies, no build step — plain ESM.
 
+> Note: `engines.dsh` accepts the DSH `0.2.3-alpha.1`–`0.2.3-alpha.3` previews, but those three **have not been tested** (only `0.2.3-alpha.4` was verified on that prerelease line).
+
 ```sh
 # the current release (recommended for reproducibility; the tag points at the shipped commit)
 dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.2.0

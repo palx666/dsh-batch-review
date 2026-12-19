@@ -56,6 +56,8 @@ Agent → batch_review({ title, items: [6 条] })
 
 **要求**：DeepSeek Harness `>=0.2.1-rc.3 <0.2.2 || >=0.2.2-rc.1 <=0.2.2 || >=0.2.3-alpha.1 <0.2.4 || >=0.3.0-alpha.1 <=0.3.0`、Node.js `>=20`。零运行时依赖、无构建步骤（纯 ESM）。
 
+> 注：`engines.dsh` 虽收录 `0.2.3-alpha.1`–`0.2.3-alpha.3`，但这三个预览版**未实测**（该预发布线只验证过 `0.2.3-alpha.4`）。
+
 ```sh
 # 装当前发布版（推荐，可复现；tag 指向与本地一致的提交）
 dsh plugin --profile <profile> add github:palx666/dsh-batch-review#v1.2.0

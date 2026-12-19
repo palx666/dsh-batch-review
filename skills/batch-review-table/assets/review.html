@@ -222,12 +222,13 @@
 
 /* ============================================================
    批阅表格运行时代码（模板，勿直接手改 DATA）
-   DATA、FILE_PATH、REVIEW_TOKEN 由 scripts/build_review.py 注入。
+   DATA、FILE_PATH、REVIEW_TOKEN、REVIEW_VERSION 由 scripts/build_review.py 注入。
    item.type: confirm | choice | bool | scale | text
    ============================================================ */
 const DATA = /*__REVIEW_DATA__*/;
 const FILE_PATH = /*__REVIEW_PATH__*/;
 const REVIEW_TOKEN = /*__REVIEW_TOKEN__*/;
+const REVIEW_VERSION = /*__REVIEW_VERSION__*/;
 
 const STORE_KEY = "batch-review:" + DATA.id;
 const SUBMIT_PORTS = [8777, 8778, 8779, 8780];
@@ -674,6 +675,8 @@ function reportPayload(){
     title: DATA.title || "",
     id: DATA.id,
     mode: state.mode,
+    // P3-4 / A19：页面回传自己内嵌的协议版本，收集器核对后才会接收。
+    version: REVIEW_VERSION,
     // 顺序模式下用户停在哪一条；collect_server 据此在重建报告里保留“跳步警告”（N9）。
     // 重建页面后 localStorage 里可能残留旧 id，发给服务端前先过滤，避免整单 400。
     focus: (typeof state.focus === "number" && DATA.items.some(function(it){ return it.id === state.focus; })
@@ -754,12 +757,16 @@ function downloadJson(){
    浏览器没有 crypto.subtle（非安全上下文）时不做任何提交，只提示用“复制结果”。
    没有任何端口通过校验时不提交（不按端口顺序猜）；提交前还会对已验证端口
    再挑战一次，复验失败按“未验证”处理，缩小验证后换手窗口。
+   协议版本也必须一致（P3-4 / A19）：/health 的 version 与 /submit 回执都要等于
+   页面内嵌的 REVIEW_VERSION；不同即不认这个通道，明确提示版本不匹配并回退
+   ［复制结果］，不把版本不同的服务当成提交成功。
 */
 let chanPort = null;
 let chanUnsupported = false;
 let chanTimer = null;
 let graceTimer = null;
 let hasSubmitted = false;
+let chanVersionMismatch = null;
 
 function submitUrl(port, path){ return "http://127.0.0.1:" + port + path; }
 function setChanStatus(text, ok){
@@ -767,6 +774,21 @@ function setChanStatus(text, ok){
   if(!el) return;
   el.textContent = text;
   el.style.color = ok ? "var(--pass)" : "var(--muted)";
+}
+function versionLabel(v){
+  return (typeof v === "string" && v !== "") ? v : "未知";
+}
+function chanMismatchText(){
+  const service = chanVersionMismatch ? chanVersionMismatch.service : "";
+  return "回传通道：版本不匹配（页面 v" + versionLabel(REVIEW_VERSION) + " / 收集器 v"
+    + versionLabel(service) + "），请重新生成页面或用『复制结果』回传";
+}
+function noteVersionMismatch(service){
+  // 版本不一致不是“服务没启动”：记住双方版本，状态栏写明，调用方回退［复制结果］。
+  chanVersionMismatch = { page: REVIEW_VERSION, service: (typeof service === "string" ? service : "") };
+  chanPort = null;
+  setChanStatus(chanMismatchText(), false);
+  return false;
 }
 function verifySupported(){
   return !!(window.crypto && window.crypto.getRandomValues && window.crypto.subtle
@@ -803,10 +825,18 @@ async function verifyPort(port, nonce){
   let receipt = null;
   try{ receipt = await r.json(); }catch(e){ return false; }
   if(!receipt || typeof receipt.proof !== "string") return false;
-  return sameProof(receipt.proof, await proofFor(nonce));
+  const proven = sameProof(receipt.proof, await proofFor(nonce));
+  if(!proven) return false;
+  if(receipt.version !== REVIEW_VERSION){
+    // proof 对得上说明是同令牌的收集器，只是协议版本不同：明确记录，不当作“未验证”。
+    return noteVersionMismatch(receipt.version);
+  }
+  chanVersionMismatch = null;
+  return true;
 }
 async function probeChannel(){
   chanUnsupported = false;
+  chanVersionMismatch = null;
   if(!verifySupported()){
     chanUnsupported = true;
     chanPort = null;
@@ -818,7 +848,7 @@ async function probeChannel(){
     try{
       // 每个端口都用新 nonce 挑战并校验 proof（不发送令牌）。
       const nonce = randomNonce();
-      if(await verifyPort(port, nonce)){ chanPort = port; return port; }
+      if(await verifyPort(port, nonce)){ chanPort = port; chanVersionMismatch = null; return port; }
     }catch(e){}
   }
   chanPort = null;
@@ -835,6 +865,8 @@ function scheduleReconnect(){
     } else if(chanUnsupported){
       clearInterval(chanTimer);
       chanTimer = null;
+    } else if(chanVersionMismatch){
+      // probeChannel 已写明“版本不匹配”；继续每 5 秒探测，换成配套服务后自动恢复。
     } else {
       setChanStatus("回传通道：未验证（自动重试中…）", false);
     }
@@ -860,18 +892,31 @@ async function submitReport(){
   if(chanPort === null){
     btn.disabled = false;
     btn.textContent = "提交";
-    setChanStatus("回传通道：未验证", false);
-    toast("未找到可验证的回传通道：请启动 collect_server.py，或用『复制结果』回传");
+    if(chanVersionMismatch){
+      setChanStatus(chanMismatchText(), false);
+      toast("页面与收集器版本不匹配：请重新生成页面，或用『复制结果』回传");
+    } else {
+      setChanStatus("回传通道：未验证", false);
+      toast("未找到可验证的回传通道：请启动 collect_server.py，或用『复制结果』回传");
+    }
     showCopyPanel(buildReport());
     scheduleReconnect();
     return;
   }
   let stillVerified = false;
+  chanVersionMismatch = null;
   try{ stillVerified = await verifyPort(chanPort, randomNonce()); }catch(e){ stillVerified = false; }
   if(!stillVerified){
     chanPort = null;
     btn.disabled = false;
     btn.textContent = "提交";
+    if(chanVersionMismatch){
+      setChanStatus(chanMismatchText(), false);
+      toast("页面与收集器版本不匹配：请重新生成页面，或用『复制结果』回传");
+      showCopyPanel(buildReport());
+      scheduleReconnect();
+      return;
+    }
     setChanStatus("回传通道：校验失败", false);
     toast("未找到可验证的回传通道：请启动 collect_server.py，或用『复制结果』回传");
     showCopyPanel(buildReport());
@@ -882,34 +927,49 @@ async function submitReport(){
   btn.textContent = "提交中…";
   const target = chanPort;  // 复验通过的端口；不向其它端口提交。
   let httpErr = null;
+  let mismatch = null;
   try{
     const r = await fetch(submitUrl(target, "/submit"), {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Review-Token": REVIEW_TOKEN },
       body: JSON.stringify(payload)
     });
+    let receipt = null;
+    try{ receipt = await r.json(); }catch(e){}
     if(r.ok){
-      let receipt = null;
-      try{ receipt = await r.json(); }catch(e){}
-      const n = (receipt && typeof receipt.received === "number") ? receipt.received : null;
-      hasSubmitted = true;
-      btn.disabled = false;
-      btn.textContent = "重新提交";
-      setChanStatus("已提交" + (n !== null ? "（" + n + " 条）" : "") + " · 10 秒内可再交", true);
-      toast("已提交" + (n !== null ? "，" + n + " 条" : "") + "；10 秒内改完还能重交");
-      if(graceTimer) clearTimeout(graceTimer);
-      graceTimer = setTimeout(function(){
-        setChanStatus("已交给 agent，这个页面可以关掉了", true);
-      }, 10000);
-      return;
+      if(!receipt || receipt.version !== REVIEW_VERSION){
+        // 回执版本不是本页的协议版本：不能当成提交成功。
+        mismatch = (receipt && typeof receipt.version === "string") ? receipt.version : "";
+      } else {
+        const n = (typeof receipt.received === "number") ? receipt.received : null;
+        hasSubmitted = true;
+        btn.disabled = false;
+        btn.textContent = "重新提交";
+        setChanStatus("已提交" + (n !== null ? "（" + n + " 条）" : "") + " · 10 秒内可再交", true);
+        toast("已提交" + (n !== null ? "，" + n + " 条" : "") + "；10 秒内改完还能重交");
+        if(graceTimer) clearTimeout(graceTimer);
+        graceTimer = setTimeout(function(){
+          setChanStatus("已交给 agent，这个页面可以关掉了", true);
+        }, 10000);
+        return;
+      }
+    } else if(r.status === 409 && receipt && receipt.error === "version mismatch"){
+      mismatch = (typeof receipt.expected === "string") ? receipt.expected : "";
+    } else {
+      httpErr = (r.status === 403)
+        ? "HTTP 403（令牌不匹配：页面与回传服务的令牌不同，或页面是旧版生成的）"
+        : "HTTP " + r.status;
     }
-    httpErr = (r.status === 403)
-      ? "HTTP 403（令牌不匹配：页面与回传服务的令牌不同，或页面是旧版生成的）"
-      : "HTTP " + r.status;
   }catch(e){}
 
   btn.disabled = false;
   btn.textContent = "提交";
+  if(mismatch !== null){
+    noteVersionMismatch(mismatch);
+    toast("页面与收集器版本不匹配：请重新生成页面，或用『复制结果』回传");
+    showCopyPanel(buildReport());
+    return;
+  }
   if(httpErr){
     setChanStatus("服务出错：" + httpErr, false);
     toast("服务返回 " + httpErr + "，改用“复制结果”");
@@ -1007,6 +1067,7 @@ $("btnSubmit").addEventListener("click", submitReport);
 probeChannel().then(function(p){
   if(p){ setChanStatus("回传通道：在线（已校验）", true); }
   else if(chanUnsupported){ /* probeChannel 已写明“浏览器不支持校验” */ }
+  else if(chanVersionMismatch){ /* probeChannel 已写明“版本不匹配” */ }
   else {
     setChanStatus("回传通道：未验证（未发现可校验的服务，自动重试中…）", false);
     scheduleReconnect();

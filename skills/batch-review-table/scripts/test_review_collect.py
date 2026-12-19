@@ -63,6 +63,7 @@ def payload(**over):
         "id": "t",
         "mode": "independent",
         "generated_at": "2026-01-01T00:00:00.000Z",
+        "version": collect_server.VERSION,
         "items": [item()],
         "summary": {"pass": 1, "fail": 0, "skip": 0, "block": 0, "open": 0, "assumed": 0},
         "report_text": "PWNED-BY-CLIENT",
@@ -140,6 +141,39 @@ class CollectorServerTest(unittest.TestCase):
         self.assertEqual(200, status)
         self.assertEqual(1, json.loads(body)["received"])
         self.assertIsNotNone(self.httpd.latest)
+
+    # ---- P3-4 页面 / 收集器版本一致性 ----
+    def test_submit_version_mismatch_rejected_without_saving(self):
+        wrong = "not-" + collect_server.VERSION
+        status, body, _ = self.post(payload(version=wrong))
+        self.assertEqual(409, status)
+        receipt = json.loads(body)
+        self.assertFalse(receipt["ok"])
+        self.assertEqual("version mismatch", receipt["error"])
+        self.assertEqual(collect_server.VERSION, receipt["expected"])
+        self.assertEqual(wrong, receipt["got"])
+        self.assertIsNone(self.httpd.latest)
+        self.assertIsNone(self.httpd.last_submit)
+
+    def test_submit_without_version_is_rejected(self):
+        data = payload()
+        data.pop("version")
+        status, body, _ = self.post(data)
+        self.assertEqual(409, status)
+        self.assertEqual("version mismatch", json.loads(body)["error"])
+        self.assertIsNone(self.httpd.latest)
+
+    def test_submit_non_string_version_is_rejected(self):
+        status, body, _ = self.post(payload(version=int(collect_server.VERSION)))
+        self.assertEqual(409, status)
+        self.assertEqual("version mismatch", json.loads(body)["error"])
+        self.assertIsNone(self.httpd.latest)
+
+    def test_health_reports_the_shared_protocol_version(self):
+        status, body, _ = self.request("/health?nonce=abc", method="GET")
+        self.assertEqual(200, status)
+        self.assertEqual(collect_server.VERSION, json.loads(body)["version"])
+        self.assertEqual(build_review.PROTOCOL_VERSION, collect_server.VERSION)
 
     # ---- /health 挑战-应答（L3） ----
     def test_health_without_nonce_is_400(self):
@@ -849,6 +883,41 @@ class ReviewPageContractTest(unittest.TestCase):
     def test_report_payload_carries_focus(self):
         block = self._block("function reportPayload(){", "/* ---------- output")
         self.assertIn("focus:", block)
+
+    def test_page_carries_and_sends_the_protocol_version(self):
+        self.assertIn("const REVIEW_VERSION = /*__REVIEW_VERSION__*/;", self.html)
+        payload = self._block("function reportPayload(){", "/* ---------- output")
+        self.assertIn("version: REVIEW_VERSION", payload)
+
+    def test_probe_rejects_a_different_protocol_version(self):
+        verify = self._block("async function verifyPort(", "async function probeChannel(")
+        self.assertIn("receipt.version", verify)
+        self.assertIn("REVIEW_VERSION", verify)
+        self.assertIn("chanVersionMismatch", verify)
+        probe = self._block("async function probeChannel(", "function scheduleReconnect(")
+        self.assertIn("chanVersionMismatch = null", probe)
+        boot = self._block("probeChannel().then(function(p){", '$("btnCopy").addEventListener')
+        self.assertIn("chanVersionMismatch", boot)
+
+    def test_submit_mismatch_names_versions_and_falls_back_to_copy(self):
+        self.assertIn("版本不匹配", self.html)
+        submit = self._block("async function submitReport(", "/* ---------- events")
+        self.assertIn("receipt.version !== REVIEW_VERSION", submit)
+        self.assertIn('receipt.error === "version mismatch"', submit)
+        self.assertIn("版本不匹配", submit)
+        self.assertIn("showCopyPanel(buildReport())", submit)
+
+
+class ProtocolVersionTest(unittest.TestCase):
+    """A19 / P3-4：页面嵌入收集器的协议版本，build 只从一处取版本。"""
+
+    def test_collector_uses_the_shared_protocol_version(self):
+        self.assertEqual(build_review.PROTOCOL_VERSION, collect_server.VERSION)
+
+    def test_render_html_embeds_the_protocol_version(self):
+        html = build_review.render_html(
+            {"id": "x", "items": [{"id": 1, "type": "confirm"}]}, "T")
+        self.assertIn('const REVIEW_VERSION = "%s";' % collect_server.VERSION, html)
 
 
 class TemplatePlaceholderTest(unittest.TestCase):

@@ -97,6 +97,20 @@ test('cancellation reasons follow the language', () => {
   assert.equal(cancelReasonText('zh', 'cancelled'), '用户取消了本次批阅');
 });
 
+test('every cancel.* reason ends without a sentence period', () => {
+  // `report.cancelled` composes '…：{reason}。…' / '…: {reason}. …'. A period on
+  // the reason itself would render a doubled full stop in either language.
+  for (const lang of ['zh', 'en']) {
+    const keys = messageKeys(lang).filter((key) => key.startsWith('cancel.'));
+    assert.ok(keys.length >= 4, `${lang} should define the cancel.* reasons`);
+    for (const key of keys) {
+      const text = tr(lang, key);
+      assert.ok(text.length > 0, `${lang} ${key} must not be empty`);
+      assert.doesNotMatch(text, /[。．.\s]$/u, `${lang} ${key} must not end with a full stop`);
+    }
+  }
+});
+
 test('localizeError rebuilds an i18n error in the target language', () => {
   const zh = i18nError('err.itemsEmpty');
   assert.equal(zh.message, 'items 不能为空');

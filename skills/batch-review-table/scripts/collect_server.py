@@ -20,7 +20,8 @@ L2 回传服务：页面点“提交”→ POST JSON → 回执 + 结果落盘 +
                           "proof":"<sha256(token+nonce) 的十六进制>"}
                      不需要令牌头；缺/空 nonce → 400
     POST /submit   → 200 {"ok":true,"received":<条目数>,"version":"2"}
-                     body 必须含 items[]，头必须带 X-Review-Token
+                     body 必须含 items[] 且 version == VERSION，头必须带 X-Review-Token
+                     版本不同或缺失 → 409 {"ok":false,"error":"version mismatch","expected":"2","got":...}
     OPTIONS *      → 204 + CORS 头（只回显允许的 Origin）
 
 行为
@@ -61,7 +62,7 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-VERSION = "2"
+VERSION = build_review.PROTOCOL_VERSION
 PORTS = [int(p) for p in os.environ.get("REVIEW_PORTS", "8777,8778,8779,8780").split(",") if p.strip()]
 OUT = os.environ.get("REVIEW_OUT") or os.path.join(tempfile.gettempdir(), "review-l2-result.json")
 TIMEOUT = int(os.environ.get("REVIEW_TIMEOUT", "900"))
@@ -485,6 +486,13 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(body.decode("utf-8"))
         except Exception:
             self._json(400, {"ok": False, "error": "bad json"}, origin=origin)
+            return
+        # P3-4 / A19：页面必须声明与收集器相同的协议版本；缺失或不匹配一律拒绝、不落盘。
+        if isinstance(data, dict) and data.get("version") != VERSION:
+            got = data.get("version")
+            self._json(409, {"ok": False, "error": "version mismatch",
+                             "expected": VERSION,
+                             "got": got if isinstance(got, str) else None}, origin=origin)
             return
         try:
             payload = build_payload(data)

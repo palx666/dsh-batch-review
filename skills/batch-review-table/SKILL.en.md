@@ -202,9 +202,11 @@ REVIEW_TOKEN_FILE=review/review-l2-token python scripts/collect_server.py
 
 Tell the user to open it in a browser; if submitting fails, use "copy result" and
 paste the JSON back. The return channel is verified with a nonce challenge (the probe
-never sends the token) and re-verified right before submit; the page never
-blind-submits — if the status line reports an unverified, failed or unsupported
-channel, start collect_server.py or use "copy result" instead.
+never sends the token), the page and collector must also agree on the protocol
+version, and the channel is re-verified right before submit; the page never
+blind-submits — if the status line reports an unverified, failed, version-mismatched
+or unsupported channel, start a matching collect_server.py (regenerate the page with
+the same scripts if needed) or use "copy result" instead.
 
 > Lifecycle warnings, the return protocol, the result contract and the xlsx/csv export are
 > documented in [references/html-fallback.md](references/html-fallback.md); read
