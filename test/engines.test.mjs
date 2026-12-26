@@ -78,14 +78,17 @@ function testComparator(version, comparator) {
   }
 }
 
-function satisfies(versionText, rangeText) {
+// The DSH plugin compatibility gate calls semver.satisfies(runtime, range, {
+// includePrerelease: true}), so the manifest test below uses the same option;
+// the default remains available for the plain node-semver regression lock.
+function satisfies(versionText, rangeText, { includePrerelease = false } = {}) {
   const version = parseVersion(versionText);
   return rangeText.split('||').some((part) => {
     const comparators = splitComparators(part);
     if (!comparators.every((comparator) => testComparator(versionText, comparator))) {
       return false;
     }
-    if (version.pre.length === 0) return true;
+    if (version.pre.length === 0 || includePrerelease) return true;
     return comparators.some((comparator) => {
       const bound = parseVersion(comparator.version);
       return bound.major === version.major &&
@@ -100,6 +103,7 @@ const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url
 
 test('engines.dsh accepts every host version the README claims to support', () => {
   const range = pkg.engines.dsh;
+  const gate = { includePrerelease: true };
   const accepted = [
     '0.2.1-rc.3',
     '0.2.1-rc.5',
@@ -114,9 +118,16 @@ test('engines.dsh accepts every host version the README claims to support', () =
     '0.3.0-alpha.1',
     '0.3.0-rc.1',
     '0.3.0',
+    '0.4.0-alpha.2',
+    '0.4.0-alpha.3',
+    '0.4.0-rc.1',
+    '0.4.0',
+    '0.4.1',
+    '0.4.1-alpha.1',
+    '0.4.9',
   ];
   for (const version of accepted) {
-    assert.equal(satisfies(version, range), true, version + ' must satisfy ' + range);
+    assert.equal(satisfies(version, range, gate), true, version + ' must satisfy ' + range);
   }
 
   // 0.3.0 was checked against the 0.3.0-rc.1 packages: the dock slot, the slots
@@ -125,9 +136,22 @@ test('engines.dsh accepts every host version the README claims to support', () =
   // later host needs a fresh decision (and a fresh line of this test).
   // 0.2.3-alpha.1–3 are inside the range but were never load-tested (only alpha.4
   // was); the range is kept for the 0.2.3 prerelease line on purpose.
-  const rejected = ['0.2.0', '0.2.1-rc.2', '0.3.1', '0.4.0', '0.2.4'];
+  //
+  // 0.4.0-alpha.2 was load-tested on the isolated @deepseek-ai/dsh@0.4.0-alpha.2
+  // runtime: dsh plugin add accepted the manifest, the web profile composed and
+  // loaded dsh-batch-review, /api/batch-review/health and /state answered 200
+  // behind the host login fence, and the client bundle was served from the
+  // WebBoot graph. Only alpha.2 was tested on this line; the range deliberately
+  // covers the rest of 0.4.x (stable patches included) without claiming each was
+  // individually exercised. 0.4.0-alpha.1 and earlier are not in the range; the
+  // upper bound is <0.5.0-0 (not <0.5.0) because includePrerelease:true would
+  // otherwise let 0.5.0-alpha.1 into the range too.
+  const rejected = [
+    '0.2.0', '0.2.1-rc.2', '0.3.1', '0.4.0-alpha.1', '0.5.0-0', '0.5.0-alpha.1',
+    '0.5.0-beta.1', '0.5.0', '0.2.4',
+  ];
   for (const version of rejected) {
-    assert.equal(satisfies(version, range), false, version + ' must not satisfy ' + range);
+    assert.equal(satisfies(version, range, gate), false, version + ' must not satisfy ' + range);
   }
 });
 
