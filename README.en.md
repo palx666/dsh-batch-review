@@ -54,9 +54,11 @@ Under **Advanced** there are also `waitSliceMs` (per-call wait slice, 110000 ms 
 
 ## Install
 
-**Requirements**: DeepSeek Harness `>=0.2.1-rc.3 <0.2.2 || >=0.2.2-rc.1 <=0.2.2 || >=0.2.3-alpha.1 <0.2.4 || >=0.3.0-alpha.1 <=0.3.0`, Node.js `>=20`. No runtime dependencies, no build step — plain ESM.
+**Requirements**: DeepSeek Harness `>=0.2.1-rc.3 <0.2.2 || >=0.2.2-rc.1 <=0.2.2 || >=0.2.3-alpha.1 <0.2.4 || >=0.3.0-alpha.1 <=0.3.0 || >=0.4.0-alpha.1 <0.5.0-0`, Node.js `>=20`. No runtime dependencies, no build step — plain ESM.
 
 > Note: `engines.dsh` accepts the DSH `0.2.3-alpha.1`–`0.2.3-alpha.3` previews, but those three **have not been tested** (only `0.2.3-alpha.4` was verified on that prerelease line).
+
+> Note: on the DSH 0.4 line, plugin loading, the panel endpoints and client bundle loading were tested on `0.4.0-alpha.2`, and the "Batch review" settings entry was confirmed in the native Plugins page on `0.4.0-rc.1`. Other 0.4.x versions are inside `engines.dsh` but have **not been tested individually**.
 
 ```sh
 # the current release (recommended for reproducibility; the tag points at the shipped commit)

@@ -118,6 +118,7 @@ test('engines.dsh accepts every host version the README claims to support', () =
     '0.3.0-alpha.1',
     '0.3.0-rc.1',
     '0.3.0',
+    '0.4.0-alpha.1',
     '0.4.0-alpha.2',
     '0.4.0-alpha.3',
     '0.4.0-rc.1',
@@ -143,12 +144,15 @@ test('engines.dsh accepts every host version the README claims to support', () =
   // behind the host login fence, and the client bundle was served from the
   // WebBoot graph. Only alpha.2 was tested on this line; the range deliberately
   // covers the rest of 0.4.x (stable patches included) without claiming each was
-  // individually exercised. 0.4.0-alpha.1 and earlier are not in the range; the
-  // upper bound is <0.5.0-0 (not <0.5.0) because includePrerelease:true would
-  // otherwise let 0.5.0-alpha.1 into the range too.
+  // individually exercised. On the real host, 0.4.0-rc.1 showed the plugin
+  // active, the native plugin-page settings entry visible and a batch_review
+  // verdict round trip passing. The range starts at 0.4.0-alpha.1 (maintainer
+  // decision); alpha.1 itself was not individually load-tested. The upper bound
+  // is <0.5.0-0 (not <0.5.0) because includePrerelease:true would otherwise let
+  // 0.5.0-alpha.1 into the range too.
   const rejected = [
-    '0.2.0', '0.2.1-rc.2', '0.3.1', '0.4.0-alpha.1', '0.5.0-0', '0.5.0-alpha.1',
-    '0.5.0-beta.1', '0.5.0', '0.2.4',
+    '0.2.0', '0.2.1-rc.2', '0.3.1', '0.4.0-0', '0.4.0-alpha.0', '0.5.0-0',
+    '0.5.0-alpha.1', '0.5.0-beta.1', '0.5.0', '0.2.4',
   ];
   for (const version of rejected) {
     assert.equal(satisfies(version, range, gate), false, version + ' must not satisfy ' + range);
