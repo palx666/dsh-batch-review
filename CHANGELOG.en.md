@@ -2,6 +2,16 @@
 
 > This file keeps the English summaries; the detailed per-version history for 1.0.0–1.0.2 lives in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.2.1 — 2026-12-28
+
+### Added
+
+- Settled review receipts now include a settlement time.
+
+### Changed
+
+- DSH 0.4 is now supported.
+
 ## 1.2.0 — 2026-12-16
 
 ### Added
