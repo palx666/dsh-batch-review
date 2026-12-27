@@ -29,7 +29,9 @@ globalThis.document = fakeDocument;
 await import('../lib/client.js?client-test=1');
 
 const fakeReact = {
-  createElement() { return null; },
+  // Components are not mounted in these tests; a marker lets a wrapper's
+  // choice of component (or its explicit null) be asserted without a DOM.
+  createElement(type, props, ...children) { return { type, props: { ...(props ?? {}), children } }; },
   useState(initial) { return [initial, () => {}]; },
   useEffect() {},
 };
@@ -43,7 +45,7 @@ function loadModule() {
   });
 }
 
-test('the client bundle registers the dock panel and the settings section', () => {
+test('the client bundle registers the dock panel, the settings section and the native plugin-page settings', () => {
   const registrations = [];
   const effects = [];
   const injected = [];
@@ -58,7 +60,7 @@ test('the client bundle registers the dock panel and the settings section', () =
     slots: {
       inject(name, factory) {
         injected.push(name);
-        if (name === 'conversation.input.dock' || name === 'settings.section') factory();
+        if (name === 'conversation.input.dock' || name === 'settings.section' || name === 'plugins.bundle.settings') factory();
         return () => {};
       },
       register(definition, component) {
@@ -71,14 +73,30 @@ test('the client bundle registers the dock panel and the settings section', () =
   // styles + the locale dictionary registration effect (the latter is a no-op
   // when the fake context has no locale service).
   assert.equal(effects.length, 2, 'styles and dictionaries are installed through ctx.effect');
-  assert.deepEqual(injected, ['conversation.input.dock', 'settings.section']);
-  assert.equal(registrations.length, 2);
+  assert.deepEqual(injected, ['conversation.input.dock', 'settings.section', 'plugins.bundle.settings']);
+  assert.equal(registrations.length, 3);
   const dock = registrations.find((entry) => entry.definition.name === 'conversation.input.dock');
   const section = registrations.find((entry) => entry.definition.name === 'settings.section');
+  const bundle = registrations.find((entry) => entry.definition.name === 'plugins.bundle.settings');
   assert.equal(dock.definition.id, 'batch-review-panel');
   assert.equal(typeof dock.component, 'function');
   assert.equal(section.definition.id, 'batch-review');
   assert.equal(typeof section.component, 'function');
+
+  // DSH 0.4.0-rc.1+ native Plugins page: a list entry on the bundle's Settings
+  // tab, rendered only for our own bundle. Other bundles, rows and an absent
+  // subject must get nothing from us.
+  assert.equal(bundle.definition.id, 'batch-review-settings');
+  assert.equal(typeof bundle.component, 'function');
+  assert.equal(bundle.component({ subject: { kind: 'bundle', pkg: { name: 'someone-else' } } }), null);
+  assert.equal(bundle.component({ subject: { kind: 'row', pkg: { name: 'dsh-batch-review' } } }), null);
+  assert.equal(bundle.component({}), null);
+  const rendered = bundle.component({ subject: { kind: 'bundle', pkg: { name: 'dsh-batch-review' } } });
+  assert.equal(rendered.type, 'div');
+  assert.equal(rendered.props.className, 'brx-plugin-settings');
+  const [heading, form] = rendered.props.children;
+  assert.deepEqual(heading.props.children, ['批阅面板'], 'the native plugin page needs its own visible section title');
+  assert.equal(form.type, section.component, 'the plugin page must reuse the same settings form');
 });
 
 test('a composition without the dock slot does not throw', () => {
