@@ -12,6 +12,10 @@
 
 - DSH 0.4 is now supported.
 
+### Fixed
+
+- Long option text now wraps inside the option itself.
+
 ## 1.2.0 — 2026-12-16
 
 ### Added
