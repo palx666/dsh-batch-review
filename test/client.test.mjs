@@ -17,8 +17,9 @@ globalThis.window = {
   },
 };
 
+const appendedStyles = [];
 const fakeDocument = {
-  head: { appendChild() {} },
+  head: { appendChild(tag) { appendedStyles.push(tag); } },
   getElementById() { return null; },
   createElement() {
     return { id: '', dataset: {}, textContent: '', remove() {} };
@@ -97,6 +98,50 @@ test('the client bundle registers the dock panel, the settings section and the n
   const [heading, form] = rendered.props.children;
   assert.deepEqual(heading.props.children, ['批阅面板'], 'the native plugin page needs its own visible section title');
   assert.equal(form.type, section.component, 'the plugin page must reuse the same settings form');
+});
+
+function cssRule(css, selector) {
+  const marker = selector + '{';
+  const start = css.indexOf(marker);
+  assert.notEqual(start, -1, 'the client stylesheet must define ' + selector);
+  const end = css.indexOf('}', start + marker.length);
+  assert.notEqual(end, -1, selector + ' must close its declaration block');
+  return css.slice(start + marker.length, end);
+}
+
+test('A38 long option text can wrap inside its own option at narrow widths', () => {
+  appendedStyles.length = 0;
+  const module = loadModule();
+  module.apply(makeClientCtx(() => null).ctx);
+  const style = appendedStyles.find((tag) => tag.id === 'dsh-batch-review-css');
+  assert.ok(style, 'apply must install the client stylesheet');
+  const css = style.textContent;
+
+  // No-note options render as buttons inside the wrapping .brx-acts row. They
+  // need their own class so the shared footer buttons keep their nowrap style;
+  // this class lets a single long option shrink and wrap inside its own border.
+  const optionButton = cssRule(css, '.brx-opt-btn');
+  assert.match(optionButton, /(?:^|;)white-space:normal(?:;|$)/);
+  assert.match(optionButton, /(?:^|;)overflow-wrap:anywhere(?:;|$)/);
+  assert.match(optionButton, /(?:^|;)flex:0 1 auto(?:;|$)/);
+  assert.match(optionButton, /(?:^|;)min-width:0(?:;|$)/);
+  assert.match(optionButton, /(?:^|;)max-width:100%(?:;|$)/);
+
+  // Stacked options (label + note) use spans inside .brx-opt; both spans must
+  // be allowed to shrink and break so a long label or note cannot force the
+  // button wider than the panel.
+  const optionLabel = cssRule(css, '.brx-opt-t');
+  assert.match(optionLabel, /(?:^|;)flex:0 1 auto(?:;|$)/);
+  assert.match(optionLabel, /(?:^|;)min-width:0(?:;|$)/);
+  assert.match(optionLabel, /(?:^|;)overflow-wrap:anywhere(?:;|$)/);
+  const optionDescription = cssRule(css, '.brx-opt-d');
+  assert.match(optionDescription, /(?:^|;)overflow-wrap:anywhere(?:;|$)/);
+
+  // The no-note option branch must select that class; the shared .brx-btn
+  // class alone keeps white-space:nowrap for footer and group buttons.
+  assert.equal(typeof module.__test.optionButtonClass, 'function');
+  assert.equal(module.__test.optionButtonClass('choice', false), 'brx-btn brx-opt-btn choice');
+  assert.equal(module.__test.optionButtonClass('choice', true), 'brx-btn brx-opt-btn choice on');
 });
 
 test('a composition without the dock slot does not throw', () => {
